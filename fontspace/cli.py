@@ -4,6 +4,7 @@
   extract   SCAN.png --lines rows.txt -o spec.png    irregular specimen -> canonical layout
   encode    SPEC.png -o a.npz [--chars Hamburgefonts] [--refine 300]  embed (all or some glyphs)
   decode    a.npz -o out.png [--text "..."]           render the full font from an embedding
+  finetune  SPEC.png -o a.pt [--holdout hnV]          adapt the decoder to one font's quirks
   edit      a.npz -o b.npz --add bold=1 --add italic=0.5
   mix       a.npz b.npz [c.npz ...] [--weights ...] -o m.npz
   interp    a.npz b.npz -o strip.png [--steps 7]     visual interpolation
@@ -11,7 +12,8 @@
   library   [--search NAME]                           list training-set fonts usable as  lib:NAME
 
 Anywhere an embedding file is expected you can also give  lib:"Family w700"  to use a
-training-set style, or a canonical specimen .png (encoded on the fly).
+training-set style, a canonical specimen .png (encoded on the fly), or a fine-tuned
+font .pt (its own decoder is then used for all decoding in that command).
 Model files come from --run (default: $FONTSPACE_RUN or runs/base).
 """
 from __future__ import annotations
@@ -87,6 +89,67 @@ class Run:
                 print(f"  refine {i + 1}: recon {rec.item():.1f}/glyph", file=sys.stderr)
         return zt.detach().cpu().numpy()
 
+    STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
+
+    def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="style", anchor=1e-2):
+        """Adapt the decoder (and z) to one font's glyphs.
+
+        scope "style" trains only the layers that map z to per-layer modulation
+        (the conditioning MLP and FiLM projections), keeping the convolution
+        filters that know how glyphs are drawn; "all" trains the whole decoder.
+        anchor pulls weights back towards the shared model, so the result stays
+        close to the space.  Glyphs in `holdout` are not trained on: their error is
+        reported, to see whether what is learned transfers to unseen glyphs.
+        """
+        from .train import recon_loss
+        dec = self.model.dec
+        names = [n for n, _ in dec.named_parameters()
+                 if scope == "all" or any(k in "." + n for k in self.STYLE_PARAMS)]
+        params = dict(dec.named_parameters())
+        for n, p in params.items():
+            p.requires_grad_(n in names)
+        init = {n: params[n].detach().clone() for n in names}
+        zt = torch.tensor(np.asarray(z, np.float32), device=self.dev, requires_grad=True)
+        opt = torch.optim.Adam([{"params": [params[n] for n in names], "lr": lr},
+                                {"params": [zt], "lr": lr * 10}])
+        train = mask & ~(holdout if holdout is not None else np.zeros_like(mask))
+        held = mask & (holdout if holdout is not None else np.zeros_like(mask))
+        g = torch.from_numpy(glyphs).float().to(self.dev)
+        tr = torch.from_numpy(np.flatnonzero(train)).to(self.dev)
+        ho = torch.from_numpy(np.flatnonzero(held)).to(self.dev)
+        emb = self.model.glyph_emb_dec
+
+        def err(ids):
+            with torch.no_grad():
+                lg = dec(zt.detach().expand(len(ids), -1), emb(ids))
+                return F.binary_cross_entropy_with_logits(lg[:, 0], g[ids], reduction="none").flatten(1).sum(1).mean().item()
+
+        def report(i):
+            msg = f"  finetune {i}: trained glyphs {err(tr):.1f}/glyph"
+            if len(ho):
+                msg += f", held-out glyphs {err(ho):.1f}/glyph"
+            print(msg, file=sys.stderr)
+
+        report(0)
+        for i in range(1, steps + 1):
+            lg = dec(zt.expand(len(tr), -1), emb(tr))
+            loss = recon_loss(lg, g[tr][:, None], 1.0).mean()
+            loss = loss + anchor * sum((params[n] - init[n]).pow(2).sum() for n in names) \
+                + 0.5 * zt.pow(2).sum() / N_GLYPHS
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            if i % 100 == 0 or i == steps:
+                report(i)
+        for p in dec.parameters():
+            p.requires_grad_(False)
+        return zt.detach().cpu().numpy(), {n: params[n].detach().cpu() for n in names}
+
+    def apply_decoder(self, state):
+        sd = self.model.dec.state_dict()
+        sd.update({k: v.to(self.dev) for k, v in state.items()})
+        self.model.dec.load_state_dict(sd)
+
     @torch.no_grad()
     def decode(self, z, cell=SPECIMEN_CELL, sharpen=1.0):
         """Full font as ink coverage [N_GLYPHS, cell, cell].
@@ -137,6 +200,14 @@ def load_embedding(run, spec, chars=None, refine=0):
         return run.lookup(spec[4:])
     if spec.endswith(".npz"):
         return np.load(spec)["z"]
+    if spec.endswith(".pt"):   # fine-tuned font: z plus its own decoder layers
+        ft = torch.load(spec, map_location="cpu")
+        if getattr(run, "_ft_applied", None) not in (None, spec):
+            print(f"note: decoding with the fine-tuned decoder of {run._ft_applied}, not {spec}", file=sys.stderr)
+        else:
+            run.apply_decoder(ft["decoder"])
+            run._ft_applied = spec
+        return ft["z"].numpy()
     glyphs, mask = slice_specimen(Image.open(spec), run.res)
     if chars:
         keep = np.zeros(N_GLYPHS, bool)
@@ -212,6 +283,20 @@ def cmd_extract(a):
 def cmd_encode(a, run):
     z = load_embedding(run, a.specimen, a.chars, a.refine)
     save_embedding(a.out, z, source=a.specimen, chars=a.chars or "all", refine=a.refine)
+
+
+def cmd_finetune(a, run):
+    glyphs, mask = slice_specimen(Image.open(a.specimen), run.res)
+    holdout = np.zeros(N_GLYPHS, bool)
+    for c in a.holdout or "":
+        if c in CHAR_INDEX:
+            holdout[CHAR_INDEX[c]] = True
+    z = run.encode(glyphs, mask & ~holdout)[0]
+    if a.refine:
+        z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
+    z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor)
+    torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, source=a.specimen, holdout=a.holdout or ""), a.out)
+    print(f"wrote {a.out}", file=sys.stderr)
 
 
 def cmd_decode(a, run):
@@ -311,6 +396,17 @@ def main(argv=None):
                        help="diffusion: >1 exaggerates what is specific to the font")
         s.add_argument("--diffusion-steps", type=int, default=25)
         s.add_argument("--seed", type=int, default=0)
+        s.add_argument("--decoder", metavar="FONT.pt",
+                       help="draw with a fine-tuned font's decoder (e.g. for edits of that font)")
+
+    s = sub.add_parser("finetune", help="adapt the decoder to one font (writes a .pt usable as an embedding)")
+    s.add_argument("specimen"); s.add_argument("-o", "--out", required=True)
+    s.add_argument("--steps", type=int, default=400)
+    s.add_argument("--lr", type=float, default=3e-4)
+    s.add_argument("--scope", choices=["style", "all"], default="style")
+    s.add_argument("--anchor", type=float, default=1e-2, help="pull towards the shared decoder")
+    s.add_argument("--refine", type=int, default=300)
+    s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
 
     s = sub.add_parser("edit"); s.add_argument("embedding"); s.add_argument("-o", "--out", required=True)
     s.add_argument("--add", action="append", default=[], help="attribute=amount, e.g. bold=1 italic=-0.5")
@@ -328,6 +424,9 @@ def main(argv=None):
     if a.cmd == "extract":
         return cmd_extract(a)
     run = Run(a.run, a.device)
+    if getattr(a, "decoder", None):
+        run.apply_decoder(torch.load(a.decoder, map_location="cpu")["decoder"])
+        run._ft_applied = a.decoder
     if getattr(a, "diffusion", None) is not None:
         run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed)
     globals()["cmd_" + a.cmd](a, run)

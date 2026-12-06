@@ -215,6 +215,44 @@ python -m fontspace interp geneva.npz "lib:Alegreya w700 italic" -o interp.png -
 `decode` and `interp` upsample the decoder's logits before thresholding. This gives clean
 128 px glyphs from a 64 px model; `--sharpen 2` makes edges harder.
 
+## Fitting one unusual font: `finetune`
+
+The shared decoder can only draw what it learned from the training fonts. A font with
+quirks unlike anything in Google Fonts (curled terminals, swashes) comes out as the
+nearest ordinary design, even with `--refine`.
+
+`finetune` adapts the decoder to one font. It briefly trains the decoder layers that
+turn z into drawing decisions, using the glyphs the font has, while an anchor term keeps
+them close to the shared model. The result is a `.pt` file that works anywhere an
+embedding does.
+
+```bash
+python -m fontspace finetune hp-spec.png -o hp.pt
+```
+
+```bash
+python -m fontspace decode hp.pt -o hp-decoded.png --text "0123456789"
+```
+
+To check whether what it learns carries over to glyphs it hasn't seen, leave some out
+with `--holdout`. Errors on the trained and held-out glyphs are printed as it goes.
+
+```bash
+python -m fontspace finetune hp-spec.png --holdout hnVYJR -o hp-test.pt
+```
+
+Edits and mixes are saved as plain `.npz` vectors without the fine-tuned decoder. Draw
+them with it using `decode … --decoder hp.pt`. `--scope all` trains the whole decoder
+instead of only its style layers.
+
+With the small 32 px test model, Hit Parade fine-tuned with `hnVYJR` held out:
+
+![fine-tuning on Hit Parade](docs/finetune-hit-parade.png)
+
+* **Trained glyphs** (`m u W v y`) take on the font's quirks.
+* **Held-out glyphs and digits** only partly do. They get the weight and the
+  wedge-like serifs, but not the curls or hooks.
+
 ## Sharper glyphs: the diffusion renderer
 
 The VAE decoder draws the *average* glyph for an embedding, so details that vary
