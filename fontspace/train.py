@@ -193,8 +193,10 @@ def main():
     t0, hist = time.time(), {}
     model.train()
     while step < a.steps:
+        ts = time.time()
         idx = rng.choice(data.train_idx, a.batch, replace=False)
         g_np, m_np = data.batch(idx)
+        t_data = time.time() - ts
         g = torch.from_numpy(g_np).to(dev)
         obs = sample_subsets(m_np, rng)
         obs2 = sample_subsets(m_np, rng, min_k=8)
@@ -241,6 +243,8 @@ def main():
 
         for k, v in dict(rec=rec_img.mean(), kl=kl, cons=cons, lin=lin, attr=attr).items():
             hist[k] = hist.get(k, 0.0) + float(v.detach())
+        if step in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
+            print(f"  step {step} took {time.time() - ts:.2f}s (loading data {t_data:.2f}s)", flush=True)
         if step % a.log_every == 0:
             dt = time.time() - t0
             print(f"step {step} " + " ".join(f"{k} {v / a.log_every:.2f}" for k, v in hist.items())

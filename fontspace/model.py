@@ -101,6 +101,7 @@ class GlyphDecoder(nn.Module):
 
 
 class FontVAE(nn.Module):
+    PAD = 128
     def __init__(self, res=64, zdim=128, gdim=64, base=32, n_attr=3):
         super().__init__()
         self.cfg = dict(res=res, zdim=zdim, gdim=gdim, base=base, n_attr=n_attr)
@@ -123,11 +124,23 @@ class FontVAE(nn.Module):
         """
         B, G = observed.shape
         fi, gi = observed.nonzero(as_tuple=True)
-        mu_i, lv_i = self.encode_glyphs(glyphs[fi, gi].unsqueeze(1), gi)
+        imgs = glyphs[fi, gi].unsqueeze(1)
+        # Pad the number of encoded glyphs up to a multiple of PAD so tensor shapes
+        # repeat from step to step.  On Apple's MPS backend every new shape costs a
+        # graph compilation, which otherwise dominates training time.  The padding
+        # rows go to a dummy font B that is dropped below.
+        n = len(fi)
+        pad = -n % self.PAD
+        if pad:
+            dev = glyphs.device
+            fi = torch.cat([fi, torch.full((pad,), B, device=dev, dtype=fi.dtype)])
+            gi = torch.cat([gi, torch.zeros(pad, device=dev, dtype=gi.dtype)])
+            imgs = torch.cat([imgs, imgs.new_zeros((pad,) + imgs.shape[1:])])
+        mu_i, lv_i = self.encode_glyphs(imgs, gi)
         prec_i = torch.exp(-lv_i)
         zd = mu_i.shape[1]
-        prec = torch.zeros(B, zd, device=glyphs.device).index_add(0, fi, prec_i)
-        wmu = torch.zeros(B, zd, device=glyphs.device).index_add(0, fi, prec_i * mu_i)
+        prec = torch.zeros(B + 1, zd, device=glyphs.device).index_add(0, fi, prec_i)[:B]
+        wmu = torch.zeros(B + 1, zd, device=glyphs.device).index_add(0, fi, prec_i * mu_i)[:B]
         mu = wmu / prec.clamp_min(1e-6)
         return mu, -torch.log(prec.clamp_min(1e-6))
 

@@ -133,7 +133,9 @@ duplicates. Expect roughly 10k styles and about 4 GB at 64 px.
 python -m fontspace.train --data data64 --out runs/base
 ```
 
-Training uses the Mac GPU (MPS) automatically. It logs steps per second, and every 2,000
+Training uses the Mac GPU (MPS) automatically. It prints the time of each of the first
+few steps, so you know within a minute whether it's working. After that it logs every
+100 steps, including steps per second. Every 2,000
 steps it writes `runs/base/samples_*.png`. Each group of three rows in those images is:
 held-out font, reconstruction from `Hamburgefonts` only, and reconstruction from all
 glyphs.
@@ -210,13 +212,44 @@ python -m fontspace interp geneva.npz "lib:Alegreya w700 italic" -o interp.png -
 `decode` and `interp` upsample the decoder's logits before thresholding. This gives clean
 128 px glyphs from a 64 px model; `--sharpen 2` makes edges harder.
 
+## Sharper glyphs: the diffusion renderer
+
+The VAE decoder draws the *average* glyph for an embedding, so details that vary
+between fonts (swashes, hairlines, ink traps) blur away. The diffusion renderer
+fixes the drawing without changing the space:
+
+* **Inputs:** a small U-Net trained by flow matching (a simpler variant of diffusion)
+  draws each glyph from z, which character it is, and the VAE's blurry version of the
+  glyph, which serves as a rough layout.
+* **Frozen VAE:** the VAE's encoder and decoder are not changed. Embeddings, attribute
+  vectors, mixing and interpolation work exactly as before.
+* **Guidance:** `--guidance` above 1 (classifier-free guidance on z) exaggerates
+  whatever is specific to the font. 1 turns it off.
+
+Train it once the VAE run has finished:
+
+```bash
+python -m fontspace.train_diffusion --vae runs/base --data data64
+```
+
+It writes `runs/base/diffusion/` and a `samples_*.png` sheet every 2,000 steps. Each
+font in the sheet gets three rows: the real font, the VAE's reconstruction from
+"Hamburgefonts", and the diffusion reconstruction from the same letters. Diffusion
+models need more steps than the VAE; give it at least 20–50k.
+
+```bash
+python -m fontspace decode hit-parade.npz --diffusion -o hp.png --guidance 2
+```
+
+`--seed` picks the noise. The same seed is used for every glyph and every call, so
+edits and interpolations stay comparable.
+
 ## Limitations and next steps
 
-* **Blur.** The decoder is deterministic, so where the style is uncertain (few input
-  glyphs, unusual fonts) it averages and blurs; serifs and hairlines suffer first.
-  The standard fix keeps this latent space as is and replaces only the renderer: train a
-  small diffusion (or flow-matching) decoder conditioned on `(z, character)`. Encoding,
-  attribute vectors and mixing stay exactly the same.
+* **Blur.** The VAE decoder averages where style is uncertain; use the diffusion
+  renderer above. Diffusion can only draw detail that z carries, though. If the
+  encoder ignores a feature because it barely affects the VAE's loss (thin swashes),
+  the renderer will invent plausible detail instead of that font's.
 * **Glyph set** is printable ASCII. Extending `CHARSET` in `layout.py` works if the
   training fonts cover the new glyphs.
 * **Scale from scans** is normalised by cap height (see above).

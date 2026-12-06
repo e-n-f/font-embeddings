@@ -1,0 +1,151 @@
+"""A diffusion (flow-matching) renderer for the font space.
+
+The VAE decoder draws each glyph as the *average* of what fonts with embedding z
+look like, so details that vary (swashes, hairlines, ink traps) blur away.  This
+model keeps the VAE's encoder and space unchanged and replaces only the drawing:
+
+    x_noise --(U-Net conditioned on z, character, VAE's blurry glyph)--> sharp glyph
+
+The blurry VAE glyph gives the layout; z and the character give the style, so
+the network's job is to add the detail the VAE averaged out.  Classifier-free
+guidance on z (--guidance > 1) exaggerates what is specific to the font.
+
+Flow matching: x_t = (1 - t) x_0 + t noise, the network predicts v = noise - x_0,
+sampling integrates from t = 1 to 0 with Heun steps.
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .layout import N_GLYPHS
+
+
+def gn(c):
+    return nn.GroupNorm(min(32, c // 4), c)
+
+
+def timestep_embedding(t, dim):
+    half = dim // 2
+    freqs = torch.exp(-math.log(10000) * torch.arange(half, device=t.device) / half)
+    a = (t[:, None] * 1000) * freqs[None]
+    return torch.cat([a.sin(), a.cos()], 1)
+
+
+class ResBlock(nn.Module):
+    def __init__(self, cin, cout, cond):
+        super().__init__()
+        self.n1, self.c1 = gn(cin), nn.Conv2d(cin, cout, 3, 1, 1)
+        self.n2, self.c2 = gn(cout), nn.Conv2d(cout, cout, 3, 1, 1)
+        self.mod = nn.Linear(cond, 2 * cout)
+        self.skip = nn.Conv2d(cin, cout, 1) if cin != cout else nn.Identity()
+        nn.init.zeros_(self.c2.weight)
+        nn.init.zeros_(self.c2.bias)
+
+    def forward(self, x, c):
+        h = self.c1(F.silu(self.n1(x)))
+        s, b = self.mod(c)[:, :, None, None].chunk(2, 1)
+        h = self.n2(h) * (1 + s) + b
+        h = self.c2(F.silu(h))
+        return h + self.skip(x)
+
+
+class Attention(nn.Module):
+    def __init__(self, c, heads=4):
+        super().__init__()
+        self.n = gn(c)
+        self.qkv = nn.Conv2d(c, 3 * c, 1)
+        self.out = nn.Conv2d(c, c, 1)
+        self.heads = heads
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, x):
+        B, C, H, W = x.shape
+        q, k, v = self.qkv(self.n(x)).reshape(B, 3, self.heads, C // self.heads, H * W).unbind(1)
+        h = F.scaled_dot_product_attention(q.transpose(-1, -2), k.transpose(-1, -2), v.transpose(-1, -2))
+        return x + self.out(h.transpose(-1, -2).reshape(B, C, H, W))
+
+
+class GlyphUNet(nn.Module):
+    def __init__(self, res=64, zdim=128, base=64, mults=(1, 2, 4, 4), gdim=64, cond=256):
+        super().__init__()
+        self.cfg = dict(res=res, zdim=zdim, base=base, mults=tuple(mults), gdim=gdim, cond=cond)
+        self.glyph_emb = nn.Embedding(N_GLYPHS, gdim)
+        self.null_z = nn.Parameter(torch.zeros(zdim))
+        self.t_mlp = nn.Sequential(nn.Linear(128, cond), nn.SiLU(), nn.Linear(cond, cond))
+        self.c_mlp = nn.Sequential(nn.Linear(zdim + gdim, cond), nn.SiLU(), nn.Linear(cond, cond))
+        chs = [base * m for m in mults]
+        self.inp = nn.Conv2d(2, chs[0], 3, 1, 1)   # noisy glyph + VAE's blurry glyph
+        self.down, self.pool = nn.ModuleList(), nn.ModuleList()
+        c = chs[0]
+        skips = []
+        for i, ch in enumerate(chs):
+            self.down.append(nn.ModuleList([ResBlock(c, ch, cond), ResBlock(ch, ch, cond)]))
+            skips.append(ch)
+            c = ch
+            self.pool.append(nn.Conv2d(c, c, 3, 2, 1) if i < len(chs) - 1 else nn.Identity())
+        self.mid1, self.mid_attn, self.mid2 = ResBlock(c, c, cond), Attention(c), ResBlock(c, c, cond)
+        self.up, self.unpool = nn.ModuleList(), nn.ModuleList()
+        for i, ch in reversed(list(enumerate(chs))):
+            self.up.append(nn.ModuleList([ResBlock(c + skips[i], ch, cond), ResBlock(ch, ch, cond)]))
+            c = ch
+            self.unpool.append(nn.Upsample(scale_factor=2, mode="nearest") if i > 0 else nn.Identity())
+        self.out = nn.Sequential(gn(c), nn.SiLU(), nn.Conv2d(c, 1, 3, 1, 1))
+
+    def forward(self, x, t, z, gids, coarse, drop_z=None):
+        """x, coarse: [B,1,r,r] in [-1,1]; t [B]; z [B,zdim]; drop_z bool [B] -> unconditional on z."""
+        if drop_z is not None:
+            z = torch.where(drop_z[:, None], self.null_z.expand_as(z), z)
+        c = self.t_mlp(timestep_embedding(t, 128)) + self.c_mlp(torch.cat([z, self.glyph_emb(gids)], 1))
+        c = F.silu(c)
+        h = self.inp(torch.cat([x, coarse], 1))
+        hs = []
+        for (b1, b2), pool in zip(self.down, self.pool):
+            h = b2(b1(h, c), c)
+            hs.append(h)
+            h = pool(h)
+        h = self.mid2(self.mid_attn(self.mid1(h, c)), c)
+        for (b1, b2), unpool in zip(self.up, self.unpool):
+            h = b2(b1(torch.cat([h, hs.pop()], 1), c), c)
+            h = unpool(h)
+        return self.out(h)
+
+
+def vae_coarse(vae, z, gids, res):
+    """The VAE decoder's glyph, at `res`, scaled to [-1, 1]."""
+    logits = vae.decode(z, gids)
+    if logits.shape[-1] != res:
+        logits = F.interpolate(logits, size=(res, res), mode="bilinear", align_corners=False)
+    return torch.sigmoid(logits) * 2 - 1
+
+
+@torch.no_grad()
+def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None):
+    """Heun integration of the flow from noise (t=1) to glyphs (t=0).  Returns ink in [0,1]."""
+    B, r = len(gids), coarse.shape[-1]
+    x = torch.randn(B, 1, r, r, device=coarse.device, generator=generator)
+    ts = torch.linspace(1, 0, steps + 1, device=coarse.device)
+
+    def vel(x, t):
+        tt = t.expand(B)
+        if guidance == 1.0:
+            return net(x, tt, z, gids, coarse)
+        both = net(torch.cat([x, x]), torch.cat([tt, tt]), torch.cat([z, z]), torch.cat([gids, gids]),
+                   torch.cat([coarse, coarse]),
+                   drop_z=torch.cat([torch.zeros(B, dtype=torch.bool, device=x.device),
+                                     torch.ones(B, dtype=torch.bool, device=x.device)]))
+        vc, vu = both.chunk(2)
+        return vu + guidance * (vc - vu)
+
+    for i in range(steps):
+        t0, t1 = ts[i], ts[i + 1]
+        v0 = vel(x, t0)
+        x1 = x + (t1 - t0) * v0
+        if i < steps - 1:
+            x1 = x + (t1 - t0) * 0.5 * (v0 + vel(x1, t1))
+        x = x1
+    return ((x.clamp(-1, 1) + 1) / 2)[:, 0]
