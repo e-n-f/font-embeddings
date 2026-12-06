@@ -29,8 +29,9 @@ This one interpolates from Geneva to Cormorant Garamond Italic:
 
 ![interpolation](docs/interpolation.png)
 
-On held-out families, adding the `bold` vector to the regular weight's embedding lands
-within 38 % (median) of the distance to the real bold's embedding.
+For 8 held-out families with both a regular and a bold, adding the `bold` vector to the
+regular's embedding lands closer to the real bold. The remaining error has a median of
+38 % of the regular-to-bold distance.
 
 ## How it works
 
