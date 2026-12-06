@@ -11,6 +11,27 @@ Embeds fonts as points in a vector space, using images of their glyphs.
 
 Output is raster only, with no spacing or kerning.
 
+## Results from a small test run
+
+These come from a deliberately small model: 32 px glyphs, a quarter-width network,
+6,000 steps on a 4-core CPU (about 75 minutes), trained on ~570 Google Fonts families
+(2,553 styles). The default configuration below is 64 px and a larger network, trained
+longer.
+
+[Hit Parade](https://github.com/e-n-f/hit-parade) has no digits. Its 65 existing glyphs
+were encoded with `--refine 300` and the digits generated. The Geneva embedding comes
+from the scan via `extract`. The bold, italic and condensed vectors are learned from
+paired styles in the training families. `serif` is a cruder category-mean direction.
+
+![attribute arithmetic](docs/arithmetic.png)
+
+This one interpolates from Geneva to Cormorant Garamond Italic:
+
+![interpolation](docs/interpolation.png)
+
+On held-out families, adding the `bold` vector to the regular weight's embedding lands
+within 38 % (median) of the distance to the real bold's embedding.
+
 ## How it works
 
 ```
