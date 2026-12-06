@@ -291,6 +291,12 @@ def cmd_finetune(a, run):
     for c in a.holdout or "":
         if c in CHAR_INDEX:
             holdout[CHAR_INDEX[c]] = True
+    if a.chars:   # train only on these; everything else the font has is held out
+        keep = np.zeros(N_GLYPHS, bool)
+        for c in a.chars:
+            if c in CHAR_INDEX:
+                keep[CHAR_INDEX[c]] = True
+        holdout |= ~keep
     z = run.encode(glyphs, mask & ~holdout)[0]
     if a.refine:
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
@@ -407,6 +413,7 @@ def main(argv=None):
     s.add_argument("--anchor", type=float, default=1e-2, help="pull towards the shared decoder")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
+    s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")
 
     s = sub.add_parser("edit"); s.add_argument("embedding"); s.add_argument("-o", "--out", required=True)
     s.add_argument("--add", action="append", default=[], help="attribute=amount, e.g. bold=1 italic=-0.5")

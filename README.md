@@ -240,6 +240,10 @@ with `--holdout`. Errors on the trained and held-out glyphs are printed as it go
 python -m fontspace finetune hp-spec.png --holdout hnVYJR -o hp-test.pt
 ```
 
+`--chars` trains on only some glyphs: everything else the font has is held out. For
+example, `--chars ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789` generates the lowercase and
+punctuation from capitals and digits alone.
+
 Edits and mixes are saved as plain `.npz` vectors without the fine-tuned decoder. Draw
 them with it using `decode … --decoder hp.pt`. `--scope style` trains only the layers
 that turn z into drawing decisions. In tests it carried the style over to unseen glyphs
