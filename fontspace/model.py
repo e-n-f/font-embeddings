@@ -1,0 +1,147 @@
+"""Set-encoder / conditional-decoder VAE over fonts.
+
+Each observed glyph image is encoded, *knowing which character it is*, into a
+Gaussian opinion (mu_i, var_i) about the font's style vector z.  Opinions from
+any number of glyphs are combined by precision weighting (a product of
+Gaussians), so one glyph gives a vague estimate and many glyphs a sharp one,
+and the result does not depend on which or how many glyphs were seen.
+
+The decoder renders any glyph of the font from (z, character).
+"""
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .layout import N_GLYPHS
+
+
+def gn(c):
+    return nn.GroupNorm(min(32, c // 4), c)
+
+
+class ResDown(nn.Module):
+    def __init__(self, cin, cout):
+        super().__init__()
+        self.c1 = nn.Conv2d(cin, cout, 3, 2, 1)
+        self.n1 = gn(cout)
+        self.c2 = nn.Conv2d(cout, cout, 3, 1, 1)
+        self.n2 = gn(cout)
+        self.skip = nn.Conv2d(cin, cout, 1, 2)
+
+    def forward(self, x):
+        h = F.silu(self.n1(self.c1(x)))
+        h = self.n2(self.c2(h))
+        return F.silu(h + self.skip(x))
+
+
+class FiLMUp(nn.Module):
+    """Upsample x2, two convs, feature-wise modulation from the conditioning vector."""
+
+    def __init__(self, cin, cout, cond):
+        super().__init__()
+        self.c1 = nn.Conv2d(cin, cout, 3, 1, 1)
+        self.c2 = nn.Conv2d(cout, cout, 3, 1, 1)
+        self.n1 = gn(cout)
+        self.n2 = gn(cout)
+        self.film = nn.Linear(cond, 4 * cout)
+        self.skip = nn.Conv2d(cin, cout, 1)
+
+    def forward(self, x, c):
+        x = F.interpolate(x, scale_factor=2, mode="nearest")
+        s1, b1, s2, b2 = self.film(c)[:, :, None, None].chunk(4, 1)
+        h = F.silu(self.n1(self.c1(x)) * (1 + s1) + b1)
+        h = self.n2(self.c2(h)) * (1 + s2) + b2
+        return F.silu(h + self.skip(x))
+
+
+def _chans(res, base, maxc):
+    n = (res // 4).bit_length() - 1          # number of x2 stages between res and 4
+    return [min(maxc, base * 2 ** i) for i in range(n + 1)]
+
+
+class GlyphEncoder(nn.Module):
+    def __init__(self, res, zdim, gdim, base=32, maxc=256):
+        super().__init__()
+        ch = _chans(res, base, maxc)
+        self.stem = nn.Conv2d(1, ch[0], 3, 1, 1)
+        self.downs = nn.ModuleList(ResDown(a, b) for a, b in zip(ch[:-1], ch[1:]))
+        feat = ch[-1] * 4 * 4
+        self.head = nn.Sequential(
+            nn.Linear(feat + gdim, 512), nn.SiLU(),
+            nn.Linear(512, 512), nn.SiLU(),
+            nn.Linear(512, 2 * zdim))
+
+    def forward(self, img, gemb):
+        h = self.stem(img)
+        for d in self.downs:
+            h = d(h)
+        h = F.adaptive_avg_pool2d(h, 4).flatten(1)
+        mu, logvar = self.head(torch.cat([h, gemb], 1)).chunk(2, 1)
+        return mu, logvar.clamp(-8, 6)
+
+
+class GlyphDecoder(nn.Module):
+    def __init__(self, res, zdim, gdim, base=32, maxc=256, cond=512):
+        super().__init__()
+        ch = list(reversed(_chans(res, base, maxc)))   # 4x4 -> res
+        self.cond = nn.Sequential(nn.Linear(zdim + gdim, cond), nn.SiLU(), nn.Linear(cond, cond), nn.SiLU())
+        self.init = nn.Linear(cond, ch[0] * 16)
+        self.ups = nn.ModuleList(FiLMUp(a, b, cond) for a, b in zip(ch[:-1], ch[1:]))
+        self.out = nn.Conv2d(ch[-1], 1, 3, 1, 1)
+        self.c0 = ch[0]
+
+    def forward(self, z, gemb):
+        c = self.cond(torch.cat([z, gemb], 1))
+        h = F.silu(self.init(c)).view(-1, self.c0, 4, 4)
+        for u in self.ups:
+            h = u(h, c)
+        return self.out(h)  # logits
+
+
+class FontVAE(nn.Module):
+    def __init__(self, res=64, zdim=128, gdim=64, base=32, n_attr=3):
+        super().__init__()
+        self.cfg = dict(res=res, zdim=zdim, gdim=gdim, base=base, n_attr=n_attr)
+        self.glyph_emb_enc = nn.Embedding(N_GLYPHS, gdim)
+        self.glyph_emb_dec = nn.Embedding(N_GLYPHS, gdim)
+        self.enc = GlyphEncoder(res, zdim, gdim, base)
+        self.dec = GlyphDecoder(res, zdim, gdim, base)
+        # linear probe: encourages weight/italic/width to be linear directions in z
+        self.attr_head = nn.Linear(zdim, n_attr)
+
+    # --- encoding -------------------------------------------------------------
+    def encode_glyphs(self, imgs, gids):
+        """imgs [M, 1, r, r], gids [M] -> per-glyph (mu, logvar)."""
+        return self.enc(imgs, self.glyph_emb_enc(gids))
+
+    def encode(self, glyphs, observed):
+        """glyphs [B, G, r, r], observed bool [B, G] -> font posterior (mu, logvar) [B, zdim].
+
+        Precision-weighted combination of the observed glyphs' opinions.
+        """
+        B, G = observed.shape
+        fi, gi = observed.nonzero(as_tuple=True)
+        mu_i, lv_i = self.encode_glyphs(glyphs[fi, gi].unsqueeze(1), gi)
+        prec_i = torch.exp(-lv_i)
+        zd = mu_i.shape[1]
+        prec = torch.zeros(B, zd, device=glyphs.device).index_add(0, fi, prec_i)
+        wmu = torch.zeros(B, zd, device=glyphs.device).index_add(0, fi, prec_i * mu_i)
+        mu = wmu / prec.clamp_min(1e-6)
+        return mu, -torch.log(prec.clamp_min(1e-6))
+
+    # --- decoding -------------------------------------------------------------
+    def decode(self, z, gids):
+        """z [M, zdim], gids [M] -> logits [M, 1, r, r]."""
+        return self.dec(z, self.glyph_emb_dec(gids))
+
+    def decode_font(self, z, chunk=256):
+        """z [zdim] -> all glyphs, ink coverage [G, r, r]."""
+        gids = torch.arange(N_GLYPHS, device=z.device)
+        out = [torch.sigmoid(self.decode(z.expand(len(g), -1), g)) for g in gids.split(chunk)]
+        return torch.cat(out)[:, 0]
+
+    def decode_font_logits(self, z):
+        gids = torch.arange(N_GLYPHS, device=z.device)
+        return self.decode(z.expand(N_GLYPHS, -1), gids)[:, 0]

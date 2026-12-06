@@ -1,1 +1,214 @@
 # font-embeddings
+
+Embeds fonts as points in a vector space, using images of their glyphs.
+
+* **Encode** any number of glyphs: a full specimen, the letters of one word, or one letter.
+  The result is a single vector `z`. The more glyphs it sees, the more precise `z` is.
+* **Decode** `z` into every glyph of printable ASCII. The style of the glyphs it saw is
+  carried over to the glyphs it didn't see.
+* **Edit** embeddings arithmetically. You can average fonts, interpolate between them, or
+  add and subtract directions such as `bold`, `italic`, `condensed` and `serif`.
+
+Output is raster only, with no spacing or kerning.
+
+## How it works
+
+```
+glyph images (any subset) ─► encoder(image, which-character) ─► Gaussian opinion about z
+                                                                     │ precision-weighted
+                                                                     ▼ average
+                                                                 font vector z (128-d)
+                                                                     │
+                                decoder(z, which-character) ─► any glyph, same style
+```
+
+* **Encoder.** Each glyph is encoded knowing which character it is, so it can separate
+  style from letter shape. The opinions from different glyphs are combined by precision
+  weighting (a product of Gaussians). This works for any number of glyphs, and a single
+  `H` gives a vaguer `z` than a full alphabet.
+* **Training splits each font.** Each step encodes a random subset of a font's glyphs,
+  often only 1–5 of them, and must reconstruct *other* glyphs of that font. So `z` has to
+  hold style that transfers between glyphs.
+* **Shaping the space.**
+  * A KL term (it's a VAE) keeps the space smooth, so averages of fonts are plausible fonts.
+  * For evenly spaced weights of one family (e.g. 300/400/500), the middle weight's
+    embedding is pulled to the midpoint of the other two, so weight changes in a straight
+    line.
+  * A *linear* probe predicts weight, italic and width from `z`, which encourages these to
+    be linear directions.
+* **Attribute vectors.** These are computed after training from styles of the same family,
+  e.g. `bold` = mean over families of `z(700) − z(400)`. The `serif`, `display` and
+  similar category directions are cruder: they are category means minus the overall mean.
+
+## The canonical layout
+
+All glyphs are stored and exchanged as a 16 × 6 grid of square cells, in the order
+`!"#…}~`, black on white, with no labels. Specimen images use 128 px cells.
+
+Each glyph sits in its cell with a fixed baseline (75 % down the cell) and a fixed em size
+(66 % of the cell), centred horizontally. So relative size, x-height and descender depth
+are kept.
+
+Get specimens into this layout in either of two ways:
+
+* **From a font file:** `python -m fontspace specimen Font.ttf -o spec.png [--axis wght=650]`
+* **From an irregular scan:** write a transcription with one line per row of glyphs, then
+  run `extract`. See `examples/geneva.txt` for
+  [this Geneva scan](https://github.com/e-n-f/type-revivals/blob/71895706205ac15d38c46333856c633a8b3f8057/classic-mac/scans/geneva-upscaled.png).
+
+  ```
+  python -m fontspace extract geneva-upscaled.png --lines examples/geneva.txt -o geneva.png --debug dbg.png
+  ```
+
+  Rules for the transcription:
+  * Spaces are ignored.
+  * `#skip` marks a row to ignore, such as a header, a dotted rule, or accented letters
+    you don't need.
+  * Any non-ASCII character, such as `□` for a missing-glyph box, stands for one glyph in
+    the image, which is then discarded.
+
+  How extraction works:
+  * The baseline is measured per row. Rows with no baseline glyphs, such as ``_`{|}~``,
+    are placed by the spacing of the other rows.
+  * The whole scan is scaled so its median cap height matches the training fonts. This
+    means absolute size isn't recovered from scans; pass `--cap-frac` to override it.
+  * If the row or glyph counts don't match the transcription, the `--debug` image shows
+    what was detected.
+
+  The Geneva scan comes out as:
+
+  ![Geneva scan in the canonical layout](docs/geneva-extracted.png)
+
+  Pages with several fonts, like the Executive `ascii.png`, need cropping to one font per
+  image first.
+
+## Setup (macOS, Apple silicon)
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+```
+
+```bash
+pip install -r requirements.txt
+```
+
+```bash
+scripts/fetch_google_fonts.sh fonts/google
+```
+
+You can also add other fonts you own, e.g. `/System/Library/Fonts` or `~/Library/Fonts`.
+These are passed to `build` as extra paths.
+
+```bash
+python -m fontspace.dataset build --fonts fonts/google --out data64 --res 64
+```
+
+Building takes a few minutes. It renders each static font, plus each variable font at
+weights 100–900, roman/italic and wide/narrow widths where those axes exist, and removes
+duplicates. Expect roughly 10k styles and about 4 GB at 64 px.
+
+```bash
+python -m fontspace.train --data data64 --out runs/base
+```
+
+Training uses the Mac GPU (MPS) automatically. It logs steps per second, and every 2,000
+steps it writes `runs/base/samples_*.png`. Each group of three rows in those images is:
+held-out font, reconstruction from `Hamburgefonts` only, and reconstruction from all
+glyphs.
+
+The default is 60k steps; stop early with Ctrl-C, or continue later with `--resume`. At
+the end, training writes `attributes.npz` (attribute directions) and `library.npz`
+(embeddings of every training style, usable as `lib:NAME`). If you stop early, produce
+them from the latest checkpoint with:
+
+```bash
+python -m fontspace.attributes --run runs/base --data data64
+```
+
+Trying it quickly before a full run: `--res 32` data and `--base 16` learn recognisable
+fonts in a few thousand steps, even on a CPU.
+
+### On AWS instead
+
+Any single NVIDIA GPU instance works, e.g. `g6.xlarge` (L4) or `g5.xlarge` (A10G). The same
+commands use CUDA automatically. A bigger GPU makes `--res 128 --batch 64` practical, for
+sharper glyphs.
+
+## Use
+
+```bash
+export FONTSPACE_RUN=runs/base
+```
+
+Embed a whole specimen, or only some of its glyphs:
+
+```bash
+python -m fontspace encode geneva.png -o geneva.npz
+```
+
+```bash
+python -m fontspace encode geneva.png --chars Hamburg -o geneva_few.npz
+```
+
+Render the full font:
+
+```bash
+python -m fontspace decode geneva_few.npz -o out.png --text "Sphinx of black quartz, judge my vow"
+```
+
+Arithmetic:
+
+```bash
+python -m fontspace edit geneva.npz --add bold=1 --add italic=0.7 -o geneva_bi.npz
+```
+
+```bash
+python -m fontspace attrs
+```
+
+Averaging and interpolation; `lib:` names come from `python -m fontspace library --search NAME`:
+
+```bash
+python -m fontspace mix geneva.npz "lib:Alegreya w400" --weights 1 1 -o avg.npz
+```
+
+```bash
+python -m fontspace interp geneva.npz "lib:Alegreya w700 italic" -o interp.png --steps 9
+```
+
+`decode` and `interp` upsample the decoder's logits before thresholding. This gives clean
+128 px glyphs from a 64 px model; `--sharpen 2` makes edges harder.
+
+## Limitations and next steps
+
+* **Blur.** The decoder is deterministic, so where the style is uncertain (few input
+  glyphs, unusual fonts) it averages and blurs; serifs and hairlines suffer first.
+  The standard fix keeps this latent space as is and replaces only the renderer: train a
+  small diffusion (or flow-matching) decoder conditioned on `(z, character)`. Encoding,
+  attribute vectors and mixing stay exactly the same.
+* **Glyph set** is printable ASCII. Extending `CHARSET` in `layout.py` works if the
+  training fonts cover the new glyphs.
+* **Scale from scans** is normalised by cap height (see above).
+* **Unusual designs** (display, handwriting) are where few-shot completion is weakest.
+  With about 1,900 Google families the model has seen relatively few of these.
+
+### Relation to FontDiffuser and Kondo et al. 2024
+
+[FontDiffuser](https://github.com/yeungchenwa/FontDiffuser):
+* The released weights appear to be trained on Chinese characters.
+* It takes a single style reference image per generation, and has no single per-font
+  vector to average or do arithmetic on.
+* It targets CUDA, and its terms are non-commercial research only.
+
+[Font Style Interpolation with Diffusion Models](https://arxiv.org/abs/2402.14311)
+(Kondo et al. 2024):
+* Interpolates between fonts by blending style vectors of one reference glyph per font,
+  letter by letter.
+* The authors note that this doesn't keep style consistent across the alphabet, and that
+  the interpolation sometimes jumps.
+* It does not do arithmetic like adding boldness.
+* No code or weights are published.
+
+This project targets the parts those leave open: one font-level vector from any number of
+glyphs, consistency across the whole alphabet, and arithmetic. A diffusion decoder
+conditioned on `z` would bring their image quality into this space.

@@ -1,0 +1,100 @@
+"""Attribute directions in the font space, found from paired styles of one family.
+
+    bold      = mean over families of  z(weight 700) - z(weight 400)
+    light     = mean of z(300) - z(400)
+    black     = mean of z(900) - z(700)
+    italic    = mean of z(italic) - z(roman)   (same family, weight, width)
+    condensed = mean of z(width 75) - z(width 100)
+    expanded  = mean of z(width 125) - z(width 100)
+    serif, sans_serif, display, handwriting, monospace = category mean - overall mean
+                (Google Fonts METADATA categories; unpaired, so cruder)
+"""
+from __future__ import annotations
+
+import os
+from collections import defaultdict
+
+import numpy as np
+import torch
+
+
+@torch.no_grad()
+def embed_all(model, data, dev, batch=64):
+    model.eval()
+    out = []
+    for s in range(0, len(data), batch):
+        idx = np.arange(s, min(s + batch, len(data)))
+        g, m = data.batch(idx)
+        mu, _ = model.encode(torch.from_numpy(g).to(dev), torch.from_numpy(m).to(dev))
+        out.append(mu.cpu().numpy())
+    return np.concatenate(out)
+
+
+def compute_directions(model, data, dev, out_dir=None):
+    Z = embed_all(model, data, dev)
+    S = data.styles
+    pairs = defaultdict(list)
+
+    by_fiw = defaultdict(dict)    # (family, italic, width) -> weight -> idx
+    by_fww = defaultdict(dict)    # (family, weight, width) -> italic -> idx
+    by_fwi = defaultdict(dict)    # (family, weight, italic) -> width -> idx
+    for i, s in enumerate(S):
+        by_fiw[(s.family, s.italic, s.width)][s.weight] = i
+        by_fww[(s.family, s.weight, s.width)][s.italic] = i
+        by_fwi[(s.family, s.weight, s.italic)][s.width] = i
+    for g in by_fiw.values():
+        for name, a, b in (("bold", 400, 700), ("light", 400, 300), ("black", 700, 900)):
+            if a in g and b in g:
+                pairs[name].append(Z[g[b]] - Z[g[a]])
+    for g in by_fww.values():
+        if False in g and True in g:
+            pairs["italic"].append(Z[g[True]] - Z[g[False]])
+    for g in by_fwi.values():
+        for name, w in (("condensed", 75), ("expanded", 125)):
+            if 100 in g and w in g:
+                pairs[name].append(Z[g[w]] - Z[g[100]])
+
+    dirs = {k: np.mean(v, 0) for k, v in pairs.items() if len(v) >= 3}
+    counts = {k: len(v) for k, v in pairs.items()}
+    mean = Z.mean(0)
+    cats = defaultdict(list)
+    for i, s in enumerate(S):
+        if s.category:
+            cats[s.category.lower()].append(i)
+    for c, ii in cats.items():
+        if len(ii) >= 10:
+            dirs[c] = Z[ii].mean(0) - mean
+            counts[c] = len(ii)
+    print("attribute pair counts:", counts)
+    if out_dir:
+        np.savez(os.path.join(out_dir, "library.npz"), z=Z,
+                 labels=np.array([s.label for s in S]))
+    return dirs
+
+
+def main():
+    """python -m fontspace.attributes --run runs/base --data data64
+
+    (Re)computes attributes.npz and library.npz from the current checkpoint,
+    e.g. after stopping training early.
+    """
+    import argparse
+    from .dataset import FontData
+    from .model import FontVAE
+    from .train import pick_device
+    p = argparse.ArgumentParser(description=main.__doc__)
+    p.add_argument("--run", required=True)
+    p.add_argument("--data", required=True)
+    p.add_argument("--device")
+    a = p.parse_args()
+    dev = pick_device(a.device)
+    st = torch.load(os.path.join(a.run, "model.pt"), map_location=dev)
+    model = FontVAE(**st["cfg"]).to(dev)
+    model.load_state_dict(st["model"])
+    dirs = compute_directions(model, FontData(a.data), dev, out_dir=a.run)
+    np.savez(os.path.join(a.run, "attributes.npz"), **dirs)
+    print(f"wrote {a.run}/attributes.npz and library.npz (checkpoint step {st['step']})")
+
+
+if __name__ == "__main__":
+    main()

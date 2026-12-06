@@ -1,0 +1,5 @@
+torch>=2.2
+numpy
+pillow>=10.1
+fonttools
+scipy

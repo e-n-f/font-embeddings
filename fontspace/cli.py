@@ -1,0 +1,270 @@
+"""fontspace: embed fonts from specimens, edit the embeddings, render new specimens.
+
+  specimen  FONT.ttf -o spec.png [--axis wght=700]   canonical specimen of a font file
+  extract   SCAN.png --lines rows.txt -o spec.png    irregular specimen -> canonical layout
+  encode    SPEC.png -o a.npz [--chars Hamburgefonts] embed (all or only some glyphs)
+  decode    a.npz -o out.png [--text "..."]           render the full font from an embedding
+  edit      a.npz -o b.npz --add bold=1 --add italic=0.5
+  mix       a.npz b.npz [c.npz ...] [--weights ...] -o m.npz
+  interp    a.npz b.npz -o strip.png [--steps 7]     visual interpolation
+  attrs                                               list attribute directions
+  library   [--search NAME]                           list training-set fonts usable as  lib:NAME
+
+Anywhere an embedding file is expected you can also give  lib:"Family w700"  to use a
+training-set style, or a canonical specimen .png (encoded on the fly).
+Model files come from --run (default: $FONTSPACE_RUN or runs/base).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+
+from .layout import CHAR_INDEX, N_GLYPHS, SPECIMEN_CELL, compose_specimen, slice_specimen
+from .model import FontVAE
+
+
+# ----------------------------------------------------------------------------- model
+class Run:
+    def __init__(self, path, device=None):
+        from .train import pick_device
+        self.path = path
+        self.dev = pick_device(device)
+        st = torch.load(os.path.join(path, "model.pt"), map_location=self.dev)
+        self.model = FontVAE(**st["cfg"]).to(self.dev).eval()
+        self.model.load_state_dict(st["model"])
+        self.res = st["cfg"]["res"]
+        ap = os.path.join(path, "attributes.npz")
+        self.attrs = dict(np.load(ap)) if os.path.exists(ap) else {}
+        lp = os.path.join(path, "library.npz")
+        self.library = dict(np.load(lp)) if os.path.exists(lp) else None
+
+    @torch.no_grad()
+    def encode(self, glyphs, mask):
+        g = torch.from_numpy(glyphs).float().to(self.dev)[None]
+        m = torch.from_numpy(mask).to(self.dev)[None]
+        mu, lv = self.model.encode(g, m)
+        return mu[0].cpu().numpy(), lv[0].cpu().numpy()
+
+    @torch.no_grad()
+    def decode(self, z, cell=SPECIMEN_CELL, sharpen=1.0):
+        """Full font as ink coverage [N_GLYPHS, cell, cell].
+
+        Logits are upsampled before the sigmoid, which gives clean edges at a
+        higher resolution than the model's own; sharpen > 1 makes edges harder.
+        """
+        zt = torch.from_numpy(np.asarray(z, np.float32)).to(self.dev)
+        logits = self.model.decode_font_logits(zt)[:, None]
+        if cell != self.res:
+            logits = F.interpolate(logits, size=(cell, cell), mode="bicubic", align_corners=False)
+        return torch.sigmoid(logits * sharpen)[:, 0].cpu().numpy()
+
+    def lookup(self, name):
+        if self.library is None:
+            sys.exit("this run has no library.npz (it is written at the end of training)")
+        labels = list(self.library["labels"])
+        hits = [i for i, l in enumerate(labels) if l.lower() == name.lower()] or \
+               [i for i, l in enumerate(labels) if name.lower() in l.lower()]
+        if not hits:
+            sys.exit(f"no library font matches {name!r}")
+        if len(hits) > 1:
+            print(f"{name!r} matches {len(hits)} styles, using {labels[hits[0]]!r}", file=sys.stderr)
+        return self.library["z"][hits[0]]
+
+
+def load_embedding(run, spec, chars=None):
+    """Accepts .npz embedding, lib:NAME, or a canonical specimen image."""
+    if spec.startswith("lib:"):
+        return run.lookup(spec[4:])
+    if spec.endswith(".npz"):
+        return np.load(spec)["z"]
+    glyphs, mask = slice_specimen(Image.open(spec), run.res)
+    if chars:
+        keep = np.zeros(N_GLYPHS, bool)
+        for c in chars:
+            if c in CHAR_INDEX:
+                keep[CHAR_INDEX[c]] = True
+        mask &= keep
+    if not mask.any():
+        sys.exit(f"{spec}: no usable glyphs")
+    return run.encode(glyphs, mask)[0]
+
+
+def save_embedding(path, z, **info):
+    np.savez(path, z=np.asarray(z, np.float32), **{k: str(v) for k, v in info.items()})
+    print(f"wrote {path}", file=sys.stderr)
+
+
+# ----------------------------------------------------------------------------- output
+def text_image(glyphs, text, cell, gap=0.06, space=0.28):
+    """Set a line of text from per-glyph cells (no spacing data: ink width + fixed gap)."""
+    pieces = []
+    for ch in text:
+        if ch == " " or ch not in CHAR_INDEX:
+            pieces.append(np.zeros((cell, int(space * cell)), np.float32))
+            continue
+        g = glyphs[CHAR_INDEX[ch]]
+        cols = np.flatnonzero(g.max(0) > 0.1)
+        if len(cols):
+            pieces.append(g[:, cols[0]:cols[-1] + 1])
+        pieces.append(np.zeros((cell, int(gap * cell)), np.float32))
+    a = np.concatenate([np.zeros((cell, int(gap * cell)), np.float32)] + pieces, 1)
+    return Image.fromarray((255 - np.clip(a, 0, 1) * 255).astype(np.uint8))
+
+
+def stack(images, pad=8):
+    w = max(i.size[0] for i in images)
+    h = sum(i.size[1] for i in images) + pad * (len(images) - 1)
+    out = Image.new("L", (w, h), 255)
+    y = 0
+    for i in images:
+        out.paste(i, (0, y))
+        y += i.size[1] + pad
+    return out
+
+
+# ----------------------------------------------------------------------------- commands
+def cmd_specimen(a):
+    from .render import Style, list_styles, render_style
+    styles = list_styles(a.font)
+    if not styles:
+        sys.exit("font lacks the Latin alphabet or could not be read")
+    st = styles[0]
+    coords = dict(kv.split("=") for kv in a.axis)
+    if coords:
+        st = Style(st.path, st.face, st.family, st.weight, st.italic, st.width,
+                   {k: float(v) for k, v in coords.items()}, st.category)
+    g, m = render_style(st, a.cell)
+    compose_specimen(g / 255.0, m, a.cell).save(a.out)
+    print(f"wrote {a.out} ({st.label}, {m.sum()} glyphs)", file=sys.stderr)
+
+
+def cmd_extract(a):
+    from .extract import extract
+    g, m = extract(Image.open(a.image), open(a.lines, encoding="utf8").read(),
+                   cap_frac=a.cap_frac, debug_path=a.debug)
+    compose_specimen(g, m).save(a.out)
+    print(f"wrote {a.out}", file=sys.stderr)
+
+
+def cmd_encode(a, run):
+    z = load_embedding(run, a.specimen, a.chars)
+    save_embedding(a.out, z, source=a.specimen, chars=a.chars or "all")
+
+
+def cmd_decode(a, run):
+    z = load_embedding(run, a.embedding)
+    glyphs = run.decode(z, a.cell, a.sharpen)
+    img = compose_specimen(glyphs, None, a.cell)
+    if a.text:
+        img = stack([img] + [text_image(glyphs, t, a.cell) for t in a.text], pad=a.cell // 4)
+    img.save(a.out)
+    print(f"wrote {a.out}", file=sys.stderr)
+
+
+def _direction(run, name):
+    if name in run.attrs:
+        return run.attrs[name]
+    sys.exit(f"unknown attribute {name!r}; known: {', '.join(sorted(run.attrs))}")
+
+
+def cmd_edit(a, run):
+    z = load_embedding(run, a.embedding).copy()
+    for kv in a.add:
+        name, amt = kv.rsplit("=", 1) if "=" in kv else (kv, "1")
+        z += float(amt) * _direction(run, name)
+    for kv in a.toward:          # move a fraction of the way towards another font
+        name, amt = kv.rsplit("=", 1)
+        z += float(amt) * (load_embedding(run, name) - z)
+    save_embedding(a.out, z, source=a.embedding, edits=" ".join(a.add + a.toward))
+
+
+def cmd_mix(a, run):
+    zs = np.stack([load_embedding(run, e) for e in a.embeddings])
+    w = np.array(a.weights if a.weights else [1.0] * len(zs), np.float32)
+    if len(w) != len(zs):
+        sys.exit("need one weight per embedding")
+    z = (w[:, None] * zs).sum(0) / w.sum()
+    save_embedding(a.out, z, source=" ".join(a.embeddings), weights=list(w))
+
+
+def cmd_interp(a, run):
+    za, zb = load_embedding(run, a.a), load_embedding(run, a.b)
+    rows = []
+    for t in np.linspace(0, 1, a.steps):
+        glyphs = run.decode((1 - t) * za + t * zb, a.cell, a.sharpen)
+        rows.append(text_image(glyphs, a.text, a.cell))
+    stack(rows, pad=a.cell // 8).save(a.out)
+    print(f"wrote {a.out}", file=sys.stderr)
+
+
+def cmd_attrs(a, run):
+    for k, v in sorted(run.attrs.items()):
+        print(f"{k:12s} |v| = {np.linalg.norm(v):.2f}")
+
+
+def cmd_library(a, run):
+    for l in run.library["labels"]:
+        if not a.search or a.search.lower() in l.lower():
+            print(l)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="fontspace", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--run", default=os.environ.get("FONTSPACE_RUN", "runs/base"))
+    p.add_argument("--device", default=None)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("specimen", help="render a canonical specimen of a font file")
+    s.add_argument("font"); s.add_argument("-o", "--out", required=True)
+    s.add_argument("--axis", action="append", default=[], help="variable axis, e.g. wght=700")
+    s.add_argument("--cell", type=int, default=SPECIMEN_CELL)
+
+    s = sub.add_parser("extract", help="irregular specimen image -> canonical specimen")
+    s.add_argument("image"); s.add_argument("--lines", required=True, help="transcription file")
+    s.add_argument("-o", "--out", required=True); s.add_argument("--debug")
+    s.add_argument("--cap-frac", type=float, help="cap height as a fraction of the cell "
+                   "(default: training-set median, so all scans come out at the same size)")
+
+    s = sub.add_parser("encode"); s.add_argument("specimen"); s.add_argument("-o", "--out", required=True)
+    s.add_argument("--chars", help="only use these glyphs from the specimen")
+
+    for name in ("decode", "interp"):
+        s = sub.add_parser(name)
+        if name == "decode":
+            s.add_argument("embedding")
+            s.add_argument("--text", action="append", help="also set a line of text (repeatable)")
+        else:
+            s.add_argument("a"); s.add_argument("b"); s.add_argument("--steps", type=int, default=7)
+            s.add_argument("--text", default="Hamburgefonts")
+        s.add_argument("-o", "--out", required=True)
+        s.add_argument("--cell", type=int, default=SPECIMEN_CELL)
+        s.add_argument("--sharpen", type=float, default=1.0)
+
+    s = sub.add_parser("edit"); s.add_argument("embedding"); s.add_argument("-o", "--out", required=True)
+    s.add_argument("--add", action="append", default=[], help="attribute=amount, e.g. bold=1 italic=-0.5")
+    s.add_argument("--toward", action="append", default=[], help="other=fraction, e.g. lib:Alegreya=0.3")
+
+    s = sub.add_parser("mix"); s.add_argument("embeddings", nargs="+"); s.add_argument("-o", "--out", required=True)
+    s.add_argument("--weights", type=float, nargs="+")
+
+    sub.add_parser("attrs")
+    s = sub.add_parser("library"); s.add_argument("--search")
+
+    a = p.parse_args(argv)
+    if a.cmd == "specimen":
+        return cmd_specimen(a)
+    if a.cmd == "extract":
+        return cmd_extract(a)
+    run = Run(a.run, a.device)
+    globals()["cmd_" + a.cmd](a, run)
+
+
+if __name__ == "__main__":
+    main()

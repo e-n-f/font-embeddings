@@ -1,0 +1,264 @@
+"""Train the font VAE.
+
+    python -m fontspace.train --data data --out runs/base
+
+Each step, for a batch of fonts:
+  * encode a random subset A of each font's glyphs (often only a few),
+  * decode a random set of target glyphs (mostly ones *not* in A) from z,
+  * KL-regularise the font posterior towards N(0, I) (smooth, averageable space),
+  * pull the embeddings of a second, independent subset towards A's (consistency),
+  * for evenly spaced weights of one family, pull the middle weight's embedding to
+    the midpoint of its neighbours (makes weight a straight line in z),
+  * linearly predict weight / italic / width from the embedding (linear attributes).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from .dataset import FontData
+from .layout import N_GLYPHS, CHAR_INDEX, DEMO_WORD, compose_specimen
+from .model import FontVAE
+
+
+def pick_device(name=None):
+    if name:
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def sample_subsets(mask, rng, min_k=1, p_all=0.15):
+    """mask [B, G] bool -> observed bool [B, G]; sizes log-uniform in [min_k, n_present]."""
+    B, G = mask.shape
+    obs = np.zeros_like(mask)
+    for b in range(B):
+        present = np.flatnonzero(mask[b])
+        n = len(present)
+        if rng.random() < p_all:
+            k = n
+        else:
+            k = int(round(math.exp(rng.uniform(math.log(min_k), math.log(n)))))
+        obs[b, rng.choice(present, max(1, min(k, n)), replace=False)] = True
+    return obs
+
+
+def sample_targets(mask, obs, rng, t):
+    """Pick t target glyphs per font, preferring glyphs that were not observed."""
+    B = mask.shape[0]
+    fi, gi = [], []
+    for b in range(B):
+        unseen = np.flatnonzero(mask[b] & ~obs[b])
+        seen = np.flatnonzero(obs[b])
+        n_unseen = min(len(unseen), max(t - min(len(seen), t // 4), 0))
+        sel = list(rng.choice(unseen, n_unseen, replace=False)) if n_unseen else []
+        sel += list(rng.choice(seen, min(len(seen), t - len(sel)), replace=False))
+        fi += [b] * len(sel)
+        gi += sel
+    return np.array(fi), np.array(gi)
+
+
+def recon_loss(logits, target, grad_w):
+    """Per-image BCE (summed over pixels) plus an edge-sharpness term."""
+    bce = F.binary_cross_entropy_with_logits(logits, target, reduction="none").flatten(1).sum(1)
+    if grad_w:
+        p = torch.sigmoid(logits)
+        gx = lambda x: x[..., :, 1:] - x[..., :, :-1]
+        gy = lambda x: x[..., 1:, :] - x[..., :-1, :]
+        edge = (gx(p) - gx(target)).abs().flatten(1).sum(1) + (gy(p) - gy(target)).abs().flatten(1).sum(1)
+        bce = bce + grad_w * edge
+    return bce
+
+
+def kl_normal(mu, logvar):
+    return 0.5 * (mu.pow(2) + logvar.exp() - logvar - 1).sum(1)
+
+
+@torch.no_grad()
+def evaluate(model, data, dev, rng, n=64):
+    """Reconstruction error (mean BCE per glyph, unseen glyphs only) vs number of observed glyphs."""
+    model.eval()
+    idx = data.val_idx if len(data.val_idx) else data.train_idx
+    idx = rng.choice(idx, min(n, len(idx)), replace=False)
+    g_np, m_np = data.batch(idx)
+    g = torch.from_numpy(g_np).to(dev)
+    res = {}
+    for k in (1, 4, 13, 94):
+        obs = np.zeros_like(m_np)
+        if k == 13:   # the letters of the demo word
+            for c in set(DEMO_WORD):
+                obs[:, CHAR_INDEX[c]] = True
+            obs &= m_np
+        elif k == 94:
+            obs = m_np.copy()
+        else:
+            for b in range(len(idx)):
+                obs[b, rng.choice(np.flatnonzero(m_np[b]), k, replace=False)] = True
+        mu, _ = model.encode(g, torch.from_numpy(obs).to(dev))
+        tgt = m_np & ~obs if k < 94 else m_np
+        fi, gi = np.nonzero(tgt)
+        fi_t, gi_t = torch.from_numpy(fi).to(dev), torch.from_numpy(gi).to(dev)
+        logits = model.decode(mu[fi_t], gi_t)
+        l = F.binary_cross_entropy_with_logits(logits[:, 0], g[fi_t, gi_t], reduction="none")
+        res[f"k{k}"] = l.flatten(1).sum(1).mean().item()
+    model.train()
+    return res
+
+
+@torch.no_grad()
+def sample_sheet(model, data, dev, path, n=4, seed=1):
+    """Rows: real font, reconstruction from 'Hamburgefonts' only, from all glyphs."""
+    model.eval()
+    rng = np.random.default_rng(seed)
+    idx = data.val_idx if len(data.val_idx) >= n else data.train_idx
+    idx = np.sort(rng.choice(idx, n, replace=False))
+    g_np, m_np = data.batch(idx)
+    g = torch.from_numpy(g_np).to(dev)
+    demo = np.zeros_like(m_np)
+    for c in set(DEMO_WORD):
+        demo[:, CHAR_INDEX[c]] = True
+    demo &= m_np
+    mu_demo, _ = model.encode(g, torch.from_numpy(demo).to(dev))
+    mu_all, _ = model.encode(g, torch.from_numpy(m_np).to(dev))
+    cell = 48
+    sheets = []
+    for b in range(n):
+        sheets.append(compose_specimen(g_np[b], m_np[b], cell))
+        sheets.append(compose_specimen(model.decode_font(mu_demo[b]).cpu().numpy(), None, cell))
+        sheets.append(compose_specimen(model.decode_font(mu_all[b]).cpu().numpy(), None, cell))
+    from PIL import Image
+    w, h = sheets[0].size
+    out = Image.new("L", (w, (h + 8) * len(sheets)), 128)
+    for i, s in enumerate(sheets):
+        out.paste(s, (0, i * (h + 8)))
+    out.save(path)
+    model.train()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--data", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--steps", type=int, default=60000)
+    p.add_argument("--batch", type=int, default=32, help="fonts per step")
+    p.add_argument("--targets", type=int, default=24, help="decoded glyphs per font per step")
+    p.add_argument("--zdim", type=int, default=128)
+    p.add_argument("--base", type=int, default=32, help="network width multiplier")
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--beta", type=float, default=1.0, help="KL weight")
+    p.add_argument("--beta-warmup", type=int, default=5000)
+    p.add_argument("--grad-w", type=float, default=1.0, help="edge loss weight")
+    p.add_argument("--cons-w", type=float, default=1.0, help="subset-consistency weight")
+    p.add_argument("--lin-w", type=float, default=20.0, help="weight-linearity weight")
+    p.add_argument("--attr-w", type=float, default=20.0, help="linear attribute probe weight")
+    p.add_argument("--lin-batch", type=int, default=8)
+    p.add_argument("--device", default=None)
+    p.add_argument("--log-every", type=int, default=100)
+    p.add_argument("--save-every", type=int, default=2000)
+    p.add_argument("--resume", action="store_true")
+    a = p.parse_args()
+
+    os.makedirs(a.out, exist_ok=True)
+    dev = pick_device(a.device)
+    data = FontData(a.data)
+    print(f"device {dev}; {len(data.train_idx)} train / {len(data.val_idx)} val styles; "
+          f"{len(data.triples)} weight triples; res {data.res}")
+    model = FontVAE(res=data.res, zdim=a.zdim, base=a.base).to(dev)
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda s: min(1.0, s / 1000) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(s, a.steps) / a.steps))))
+    step = 0
+    ck = os.path.join(a.out, "model.pt")
+    if a.resume and os.path.exists(ck):
+        st = torch.load(ck, map_location=dev)
+        model.load_state_dict(st["model"])
+        opt.load_state_dict(st["opt"])
+        sched.load_state_dict(st["sched"])
+        step = st["step"]
+        print(f"resumed at step {step}")
+    json.dump(vars(a), open(os.path.join(a.out, "args.json"), "w"), indent=1)
+
+    rng = np.random.default_rng(step)
+    attr_t = torch.from_numpy(data.attr).to(dev)
+    t0, hist = time.time(), {}
+    model.train()
+    while step < a.steps:
+        idx = rng.choice(data.train_idx, a.batch, replace=False)
+        g_np, m_np = data.batch(idx)
+        g = torch.from_numpy(g_np).to(dev)
+        obs = sample_subsets(m_np, rng)
+        obs2 = sample_subsets(m_np, rng, min_k=8)
+        fi, gi = sample_targets(m_np, obs, rng, a.targets)
+
+        mu, lv = model.encode(g, torch.from_numpy(obs).to(dev))
+        z = mu + torch.randn_like(mu) * (0.5 * lv).exp()
+        fi_t, gi_t = torch.from_numpy(fi).to(dev), torch.from_numpy(gi).to(dev)
+        logits = model.decode(z[fi_t], gi_t)
+        rec_img = recon_loss(logits, g[fi_t, gi_t].unsqueeze(1), a.grad_w)
+        # average per font, scaled to a whole font (94 glyphs) so it balances the KL
+        rec = rec_img.mean() * N_GLYPHS
+        kl = kl_normal(mu, lv).mean()
+        beta = a.beta * min(1.0, step / max(1, a.beta_warmup))
+
+        mu2, _ = model.encode(g, torch.from_numpy(obs2).to(dev))
+        cons = (mu - mu2).pow(2).sum(1).mean()
+        idx_t = torch.from_numpy(idx).to(dev)
+        attr = (F.mse_loss(model.attr_head(mu), attr_t[idx_t]) +
+                F.mse_loss(model.attr_head(mu2), attr_t[idx_t]))
+
+        lin = torch.zeros((), device=dev)
+        if len(data.triples) and a.lin_w:
+            tri = data.triples[rng.choice(len(data.triples), a.lin_batch)]
+            flat = tri.reshape(-1)
+            tg_np, tm_np = data.batch(flat)
+            common = tm_np.reshape(-1, 3, N_GLYPHS).all(1)
+            sub = np.zeros_like(common)
+            for b in range(len(tri)):
+                pr = np.flatnonzero(common[b])
+                sub[b, rng.choice(pr, min(32, len(pr)), replace=False)] = True
+            sub = np.repeat(sub, 3, axis=0)
+            tmu, _ = model.encode(torch.from_numpy(tg_np).to(dev), torch.from_numpy(sub).to(dev))
+            tmu = tmu.view(-1, 3, tmu.shape[1])
+            lin = (tmu[:, 1] - 0.5 * (tmu[:, 0] + tmu[:, 2])).pow(2).sum(1).mean()
+
+        loss = rec + beta * kl + a.cons_w * cons + a.lin_w * lin + a.attr_w * attr
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        sched.step()
+        step += 1
+
+        for k, v in dict(rec=rec_img.mean(), kl=kl, cons=cons, lin=lin, attr=attr).items():
+            hist[k] = hist.get(k, 0.0) + float(v.detach())
+        if step % a.log_every == 0:
+            dt = time.time() - t0
+            print(f"step {step} " + " ".join(f"{k} {v / a.log_every:.2f}" for k, v in hist.items())
+                  + f" | {a.log_every / dt:.2f} it/s", flush=True)
+            hist, t0 = {}, time.time()
+        if step % a.save_every == 0 or step == a.steps:
+            torch.save(dict(model=model.state_dict(), cfg=model.cfg, opt=opt.state_dict(),
+                            sched=sched.state_dict(), step=step), ck)
+            sample_sheet(model, data, dev, os.path.join(a.out, f"samples_{step:06d}.png"))
+            ev = evaluate(model, data, dev, np.random.default_rng(0))
+            print(f"  eval (BCE/glyph on unseen glyphs, by #observed): {ev}", flush=True)
+            t0 = time.time()
+
+    from .attributes import compute_directions
+    dirs = compute_directions(model, data, dev, out_dir=a.out)
+    np.savez(os.path.join(a.out, "attributes.npz"), **dirs)
+    print("attribute directions:", {k: round(float(np.linalg.norm(v)), 2) for k, v in dirs.items()})
+
+
+if __name__ == "__main__":
+    main()
