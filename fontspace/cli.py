@@ -91,7 +91,7 @@ class Run:
 
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
-    def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="style", anchor=1e-2):
+    def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -403,7 +403,7 @@ def main(argv=None):
     s.add_argument("specimen"); s.add_argument("-o", "--out", required=True)
     s.add_argument("--steps", type=int, default=400)
     s.add_argument("--lr", type=float, default=3e-4)
-    s.add_argument("--scope", choices=["style", "all"], default="style")
+    s.add_argument("--scope", choices=["style", "all"], default="all")
     s.add_argument("--anchor", type=float, default=1e-2, help="pull towards the shared decoder")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
