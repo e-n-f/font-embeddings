@@ -19,7 +19,7 @@ import torch
 
 
 @torch.no_grad()
-def embed_all(model, data, dev, batch=64):
+def embed_all(model, data, dev, batch=16):
     model.eval()
     out = []
     for s in range(0, len(data), batch):

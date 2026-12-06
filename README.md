@@ -133,8 +133,11 @@ duplicates. Expect roughly 10k styles and about 4 GB at 64 px.
 python -m fontspace.train --data data64 --out runs/base
 ```
 
-Training uses the Mac GPU (MPS) automatically. It prints the time of each of the first
-few steps, so you know within a minute whether it's working. After that it logs every
+Training uses the Mac GPU (MPS) automatically. It prints the time and memory use of each
+of the first few steps, so you know within a minute whether it's working. With the
+defaults (`--batch 16 --targets 16`) a step needs about 8 GB. Memory scales roughly
+with batch × targets: lower them if the machine starts swapping, or raise them on a
+big GPU. After that it logs every
 100 steps, including steps per second. Every 2,000
 steps it writes `runs/base/samples_*.png`. Each group of three rows in those images is:
 held-out font, reconstruction from `Hamburgefonts` only, and reconstruction from all

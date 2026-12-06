@@ -136,7 +136,11 @@ class FontVAE(nn.Module):
             fi = torch.cat([fi, torch.full((pad,), B, device=dev, dtype=fi.dtype)])
             gi = torch.cat([gi, torch.zeros(pad, device=dev, dtype=gi.dtype)])
             imgs = torch.cat([imgs, imgs.new_zeros((pad,) + imgs.shape[1:])])
-        mu_i, lv_i = self.encode_glyphs(imgs, gi)
+        if torch.is_grad_enabled():
+            mu_i, lv_i = self.encode_glyphs(imgs, gi)
+        else:   # inference (eval, embedding the library): bound peak memory
+            parts = [self.encode_glyphs(imgs[k:k + 512], gi[k:k + 512]) for k in range(0, len(gi), 512)]
+            mu_i, lv_i = torch.cat([p[0] for p in parts]), torch.cat([p[1] for p in parts])
         prec_i = torch.exp(-lv_i)
         zd = mu_i.shape[1]
         prec = torch.zeros(B + 1, zd, device=glyphs.device).index_add(0, fi, prec_i)[:B]

@@ -38,13 +38,25 @@ def pick_device(name=None):
     return torch.device("cpu")
 
 
-def sample_subsets(mask, rng, min_k=1, p_all=0.15):
-    """mask [B, G] bool -> observed bool [B, G]; sizes log-uniform in [min_k, n_present]."""
+def memory_report(dev):
+    try:
+        if dev.type == "mps":
+            return f", GPU memory {torch.mps.driver_allocated_memory() / 1e9:.1f} GB"
+        if dev.type == "cuda":
+            return f", GPU memory peak {torch.cuda.max_memory_allocated() / 1e9:.1f} GB"
+        import resource
+        return f", peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB"
+    except Exception:
+        return ""
+
+
+def sample_subsets(mask, rng, min_k=1, p_all=0.15, max_k=None):
+    """mask [B, G] bool -> observed bool [B, G]; sizes log-uniform in [min_k, min(max_k, n_present)]."""
     B, G = mask.shape
     obs = np.zeros_like(mask)
     for b in range(B):
         present = np.flatnonzero(mask[b])
-        n = len(present)
+        n = len(present) if max_k is None else min(len(present), max_k)
         if rng.random() < p_all:
             k = n
         else:
@@ -108,9 +120,12 @@ def evaluate(model, data, dev, rng, n=64):
         tgt = m_np & ~obs if k < 94 else m_np
         fi, gi = np.nonzero(tgt)
         fi_t, gi_t = torch.from_numpy(fi).to(dev), torch.from_numpy(gi).to(dev)
-        logits = model.decode(mu[fi_t], gi_t)
-        l = F.binary_cross_entropy_with_logits(logits[:, 0], g[fi_t, gi_t], reduction="none")
-        res[f"k{k}"] = l.flatten(1).sum(1).mean().item()
+        tot = 0.0
+        for c in range(0, len(fi_t), 512):
+            f, gg = fi_t[c:c + 512], gi_t[c:c + 512]
+            l = F.binary_cross_entropy_with_logits(model.decode(mu[f], gg)[:, 0], g[f, gg], reduction="none")
+            tot += l.flatten(1).sum(1).sum().item()
+        res[f"k{k}"] = tot / len(fi_t)
     model.train()
     return res
 
@@ -150,8 +165,8 @@ def main():
     p.add_argument("--data", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--steps", type=int, default=60000)
-    p.add_argument("--batch", type=int, default=32, help="fonts per step")
-    p.add_argument("--targets", type=int, default=24, help="decoded glyphs per font per step")
+    p.add_argument("--batch", type=int, default=16, help="fonts per step (memory grows with batch x targets)")
+    p.add_argument("--targets", type=int, default=16, help="decoded glyphs per font per step")
     p.add_argument("--zdim", type=int, default=128)
     p.add_argument("--base", type=int, default=32, help="network width multiplier")
     p.add_argument("--lr", type=float, default=3e-4)
@@ -161,7 +176,7 @@ def main():
     p.add_argument("--cons-w", type=float, default=1.0, help="subset-consistency weight")
     p.add_argument("--lin-w", type=float, default=20.0, help="weight-linearity weight")
     p.add_argument("--attr-w", type=float, default=20.0, help="linear attribute probe weight")
-    p.add_argument("--lin-batch", type=int, default=8)
+    p.add_argument("--lin-batch", type=int, default=4)
     p.add_argument("--device", default=None)
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--save-every", type=int, default=2000)
@@ -199,7 +214,7 @@ def main():
         t_data = time.time() - ts
         g = torch.from_numpy(g_np).to(dev)
         obs = sample_subsets(m_np, rng)
-        obs2 = sample_subsets(m_np, rng, min_k=8)
+        obs2 = sample_subsets(m_np, rng, min_k=8, max_k=16, p_all=0.0)
         fi, gi = sample_targets(m_np, obs, rng, a.targets)
 
         mu, lv = model.encode(g, torch.from_numpy(obs).to(dev))
@@ -227,7 +242,7 @@ def main():
             sub = np.zeros_like(common)
             for b in range(len(tri)):
                 pr = np.flatnonzero(common[b])
-                sub[b, rng.choice(pr, min(32, len(pr)), replace=False)] = True
+                sub[b, rng.choice(pr, min(16, len(pr)), replace=False)] = True
             sub = np.repeat(sub, 3, axis=0)
             tmu, _ = model.encode(torch.from_numpy(tg_np).to(dev), torch.from_numpy(sub).to(dev))
             tmu = tmu.view(-1, 3, tmu.shape[1])
@@ -244,7 +259,8 @@ def main():
         for k, v in dict(rec=rec_img.mean(), kl=kl, cons=cons, lin=lin, attr=attr).items():
             hist[k] = hist.get(k, 0.0) + float(v.detach())
         if step in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
-            print(f"  step {step} took {time.time() - ts:.2f}s (loading data {t_data:.2f}s)", flush=True)
+            print(f"  step {step} took {time.time() - ts:.2f}s (loading data {t_data:.2f}s)"
+                  f"{memory_report(dev)}", flush=True)
         if step % a.log_every == 0:
             dt = time.time() - t0
             print(f"step {step} " + " ".join(f"{k} {v / a.log_every:.2f}" for k, v in hist.items())
