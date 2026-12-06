@@ -150,6 +150,15 @@ python -m fontspace encode geneva.png -o geneva.npz
 python -m fontspace encode geneva.png --chars Hamburg -o geneva_few.npz
 ```
 
+For unusual designs, add `--refine 300`. The encoder's single pass tends to pull
+uncommon styles toward the average font; refinement then adjusts `z` by gradient
+descent until the decoder reproduces the glyphs it was given. The network itself is
+not changed.
+
+```bash
+python -m fontspace encode hit-parade.png --refine 300 -o hit-parade.npz
+```
+
 Render the full font:
 
 ```bash

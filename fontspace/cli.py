@@ -2,7 +2,7 @@
 
   specimen  FONT.ttf -o spec.png [--axis wght=700]   canonical specimen of a font file
   extract   SCAN.png --lines rows.txt -o spec.png    irregular specimen -> canonical layout
-  encode    SPEC.png -o a.npz [--chars Hamburgefonts] embed (all or only some glyphs)
+  encode    SPEC.png -o a.npz [--chars Hamburgefonts] [--refine 300]  embed (all or some glyphs)
   decode    a.npz -o out.png [--text "..."]           render the full font from an embedding
   edit      a.npz -o b.npz --add bold=1 --add italic=0.5
   mix       a.npz b.npz [c.npz ...] [--weights ...] -o m.npz
@@ -51,6 +51,30 @@ class Run:
         mu, lv = self.model.encode(g, m)
         return mu[0].cpu().numpy(), lv[0].cpu().numpy()
 
+    def refine(self, z, glyphs, mask, steps=300, lr=0.02, prior_w=1.0):
+        """Adjust z so the decoder reproduces the observed glyphs (encoder output as start).
+
+        The one-pass encoder regresses unusual designs towards the average; a few
+        hundred gradient steps on z alone fit them much more closely while keeping
+        z an ordinary point of the space (a Gaussian prior term keeps it in range).
+        """
+        gids = torch.from_numpy(np.flatnonzero(mask)).to(self.dev)
+        target = torch.from_numpy(glyphs[mask]).float().to(self.dev)[:, None]
+        zt = torch.tensor(np.asarray(z, np.float32), device=self.dev, requires_grad=True)
+        opt = torch.optim.Adam([zt], lr=lr)
+        for p in self.model.parameters():
+            p.requires_grad_(False)
+        for i in range(steps):
+            logits = self.model.decode(zt.expand(len(gids), -1), gids)
+            rec = F.binary_cross_entropy_with_logits(logits, target, reduction="none").flatten(1).sum(1).mean()
+            loss = rec * N_GLYPHS + prior_w * 0.5 * zt.pow(2).sum()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            if i == 0 or (i + 1) % 100 == 0:
+                print(f"  refine {i + 1}: recon {rec.item():.1f}/glyph", file=sys.stderr)
+        return zt.detach().cpu().numpy()
+
     @torch.no_grad()
     def decode(self, z, cell=SPECIMEN_CELL, sharpen=1.0):
         """Full font as ink coverage [N_GLYPHS, cell, cell].
@@ -77,7 +101,7 @@ class Run:
         return self.library["z"][hits[0]]
 
 
-def load_embedding(run, spec, chars=None):
+def load_embedding(run, spec, chars=None, refine=0):
     """Accepts .npz embedding, lib:NAME, or a canonical specimen image."""
     if spec.startswith("lib:"):
         return run.lookup(spec[4:])
@@ -92,7 +116,10 @@ def load_embedding(run, spec, chars=None):
         mask &= keep
     if not mask.any():
         sys.exit(f"{spec}: no usable glyphs")
-    return run.encode(glyphs, mask)[0]
+    z = run.encode(glyphs, mask)[0]
+    if refine:
+        z = run.refine(z, glyphs, mask, steps=refine)
+    return z
 
 
 def save_embedding(path, z, **info):
@@ -153,8 +180,8 @@ def cmd_extract(a):
 
 
 def cmd_encode(a, run):
-    z = load_embedding(run, a.specimen, a.chars)
-    save_embedding(a.out, z, source=a.specimen, chars=a.chars or "all")
+    z = load_embedding(run, a.specimen, a.chars, a.refine)
+    save_embedding(a.out, z, source=a.specimen, chars=a.chars or "all", refine=a.refine)
 
 
 def cmd_decode(a, run):
@@ -234,6 +261,8 @@ def main(argv=None):
 
     s = sub.add_parser("encode"); s.add_argument("specimen"); s.add_argument("-o", "--out", required=True)
     s.add_argument("--chars", help="only use these glyphs from the specimen")
+    s.add_argument("--refine", type=int, default=0, metavar="STEPS",
+                   help="then fit z to the observed glyphs by gradient descent (try 300)")
 
     for name in ("decode", "interp"):
         s = sub.add_parser(name)
