@@ -4,6 +4,13 @@
 
 writes data/glyphs.u8 (raw uint8 [N, 94, res, res], 255 = ink), data/mask.npy
 ([N, 94] bool, glyph present) and data/meta.json (one Style per row).
+
+    python -m fontspace.dataset unsmallcap --data data
+
+marks the lowercase of small-caps and caps-only fonts as missing, so that the
+model never learns "lowercase may look like the capitals".  build does this
+automatically; run it by hand on a dataset built before it existed.  The
+original mask is kept as mask.with-smallcaps.npy.
 """
 from __future__ import annotations
 
@@ -17,7 +24,7 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from .layout import N_GLYPHS
+from .layout import CHAR_INDEX, N_GLYPHS
 from .render import Style, list_styles, render_style
 
 FONT_EXT = (".ttf", ".otf", ".ttc", ".otc")
@@ -80,6 +87,70 @@ def build(font_dirs, out, res, workers):
     with open(os.path.join(out, "meta.json"), "w") as f:
         json.dump({"res": res, "n": len(metas), "styles": metas}, f)
     print(f"wrote {len(metas)} styles to {out}", file=sys.stderr)
+    unsmallcap(out)
+
+
+LOWER = [CHAR_INDEX[c] for c in "abcdefghijklmnopqrstuvwxyz"]
+
+
+def _crop(a):
+    ys, xs = np.nonzero(a > 127)
+    if len(ys) == 0:
+        return None
+    return a[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+
+
+def caps_likeness(g, m, letters="aegnr"):
+    """Median IoU between each lowercase letter and its capital scaled to the
+    same box.  About 0.9 for small caps and unicase, 0.4 for ordinary fonts."""
+    from PIL import Image
+    s = []
+    for c in letters:
+        lo, up = CHAR_INDEX[c], CHAR_INDEX[c.upper()]
+        if not (m[lo] and m[up]):
+            continue
+        a, b = _crop(g[lo]), _crop(g[up])
+        if a is None or b is None:
+            continue
+        b = np.asarray(Image.fromarray(b).resize((a.shape[1], a.shape[0]), Image.BILINEAR))
+        A, B = a > 127, b > 127
+        s.append((A & B).sum() / max((A | B).sum(), 1))
+    return float(np.median(s)) if len(s) >= 4 else 0.0
+
+
+def is_small_caps_name(family):
+    return (family.endswith(" SC") or " SC " in family) and not family.startswith("Noto")
+
+
+def unsmallcap(root, threshold=0.8):
+    meta = json.load(open(os.path.join(root, "meta.json")))
+    res, styles = meta["res"], meta["styles"]
+    mpath = os.path.join(root, "mask.npy")
+    backup = os.path.join(root, "mask.with-smallcaps.npy")
+    mask = np.load(backup if os.path.exists(backup) else mpath)
+    if not os.path.exists(backup):
+        np.save(backup, mask)
+    glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
+                       shape=(len(styles), N_GLYPHS, res, res))
+    flagged = defaultdict(list)
+    for i, st in enumerate(styles):
+        fam = st["family"]
+        if is_small_caps_name(fam):
+            why = "SC name"
+        else:
+            sc = caps_likeness(glyphs[i], mask[i])
+            if sc <= threshold:
+                continue
+            why = f"lowercase = caps ({sc:.2f})"
+        mask[i, LOWER] = False
+        flagged[fam].append(why)
+    np.save(mpath, mask)
+    with open(os.path.join(root, "smallcaps.txt"), "w") as f:
+        for fam in sorted(flagged):
+            f.write(f"{fam}\t{len(flagged[fam])} styles\t{flagged[fam][0]}\n")
+    n = sum(len(v) for v in flagged.values())
+    print(f"lowercase masked in {n} styles of {len(flagged)} families "
+          f"(list in {root}/smallcaps.txt)", file=sys.stderr)
 
 
 class FontData:
@@ -139,8 +210,14 @@ def main():
     b.add_argument("--out", required=True)
     b.add_argument("--res", type=int, default=64)
     b.add_argument("--workers", type=int, default=os.cpu_count())
+    u = sub.add_parser("unsmallcap", help="mask the lowercase of small-caps / caps-only fonts")
+    u.add_argument("--data", required=True)
+    u.add_argument("--threshold", type=float, default=0.8)
     a = p.parse_args()
-    build(a.fonts, a.out, a.res, a.workers)
+    if a.cmd == "build":
+        build(a.fonts, a.out, a.res, a.workers)
+    else:
+        unsmallcap(a.data, a.threshold)
 
 
 if __name__ == "__main__":

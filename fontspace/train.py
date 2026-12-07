@@ -197,9 +197,13 @@ def main():
     if a.resume and os.path.exists(ck):
         st = torch.load(ck, map_location=dev)
         model.load_state_dict(st["model"])
-        opt.load_state_dict(st["opt"])
-        sched.load_state_dict(st["sched"])
         step = st["step"]
+        if "opt" in st:
+            opt.load_state_dict(st["opt"])
+            sched.load_state_dict(st["sched"])
+        else:   # a slimmed checkpoint: fresh optimiser, schedule picked up at step
+            sched.last_epoch = step
+            sched.step()
         print(f"resumed at step {step}")
     json.dump(vars(a), open(os.path.join(a.out, "args.json"), "w"), indent=1)
 

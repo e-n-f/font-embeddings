@@ -132,6 +132,17 @@ Building takes a few minutes. It renders each static font, plus each variable fo
 weights 100–900, roman/italic and wide/narrow widths where those axes exist, and removes
 duplicates. Expect roughly 10k styles and about 4 GB at 64 px.
 
+At the end, `build` marks the lowercase of small-caps families (`... SC`) and of
+caps-only/unicase fonts (lowercase letters that are just the capitals rescaled) as
+missing. Otherwise the model learns that lowercase may look like the capitals, and an
+`n` or `r` inferred from capitals alone drifts toward a small capital. The list of
+affected families goes to `data64/smallcaps.txt`. For a dataset built before this
+step existed:
+
+```bash
+python -m fontspace.dataset unsmallcap --data data64
+```
+
 ```bash
 python -m fontspace.train --data data64 --out runs/base
 ```
