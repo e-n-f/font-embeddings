@@ -8,6 +8,8 @@ the whole font, and compares the predicted lowercase with the real one:
   ascender ratio   height of b d h k l over a c e m n o r s u v w x z
                    (about 1.4 for a real lowercase, 1.0 for small capitals)
   small-capped     share of fonts whose predicted ratio is below 1.15
+  too faint        share whose predicted lowercase has too little solid ink
+                   to measure (thin scripts); not counted as small-capped
   lowercase BCE    per glyph, against the real lowercase
 
 Safe to run while training is writing checkpoints: it reads model.pt once
@@ -69,13 +71,16 @@ def main():
     tr, pr, bce, isval = map(np.array, (tr, pr, bce, isval))
     step = torch.load(os.path.join(a.run, "model.pt"), map_location="cpu").get("step", "?")
     print(f"step {step}: {len(rows)} fonts ({isval.sum()} held out), capitals only -> lowercase")
+    faint = pr == 0
     for name, sel in (("all", np.ones_like(isval)), ("held out", isval)):
         if sel.sum() == 0:
             continue
-        print(f"  {name:9s} ascender ratio {np.median(pr[sel]):.3f} (real {np.median(tr[sel]):.3f})"
-              f"   small-capped {np.mean(pr[sel] < 1.15):6.1%}   lowercase BCE {np.mean(bce[sel]):.1f}")
+        ok = sel & ~faint
+        print(f"  {name:9s} ascender ratio {np.median(pr[ok]):.3f} (real {np.median(tr[ok]):.3f})"
+              f"   small-capped {np.mean(pr[ok] < 1.15):6.1%}   too faint {np.mean(faint[sel]):5.1%}"
+              f"   lowercase BCE {np.mean(bce[sel]):.1f}")
     print("  most small-capped:")
-    for j in np.argsort(pr)[:a.worst]:
+    for j in [j for j in np.argsort(pr) if not faint[j]][:a.worst]:
         print(f"    {pr[j]:.2f} (real {tr[j]:.2f})  {lab[j]}")
 
 
