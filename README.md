@@ -134,8 +134,8 @@ duplicates. Expect roughly 10k styles and about 4 GB at 64 px.
 
 At the end, `build` marks the lowercase of small-caps families (`... SC`) and of
 caps-only/unicase families (most styles' lowercase has no ascenders: b d h k l no
-taller than a e n o x) as missing, and drops placeholder fonts whose letters are
-all the same shape. Otherwise the model learns that lowercase may look like the capitals, and an
+taller than a e n o x) as missing, and drops fonts that aren't text: dingbat, barcode and placeholder fonts, by name,
+by Google Fonts' `SYMBOLS` classification, or because every letter is the same shape. Otherwise the model learns that lowercase may look like the capitals, and an
 `n` or `r` inferred from capitals alone drifts toward a small capital. The list of
 affected families goes to `data64/smallcaps.txt`. For a dataset built before this
 step existed:

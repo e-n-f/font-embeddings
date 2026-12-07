@@ -26,7 +26,7 @@ from multiprocessing import Pool
 import numpy as np
 
 from .layout import CHAR_INDEX, N_GLYPHS
-from .render import Style, list_styles, render_style
+from .render import Style, is_excluded, list_styles, render_style
 
 FONT_EXT = (".ttf", ".otf", ".ttc", ".otc")
 
@@ -153,6 +153,10 @@ def unsmallcap(root, threshold=1.1):
     for i, st in enumerate(styles):
         fams[st["family"]].append(i)
     for fam, ii in fams.items():
+        if is_excluded(styles[ii[0]]["path"], fam):
+            mask[ii] = False
+            flagged[fam] = ["not a text font: whole font dropped"] * len(ii)
+            continue
         if all(is_placeholder(glyphs[i], mask[i]) for i in ii):
             mask[ii] = False
             flagged[fam] = ["placeholder: whole font dropped"] * len(ii)
@@ -197,7 +201,9 @@ def smallcaps_sheet(root, out, near=1.25, threshold=1.1):
     for fam, v in sorted(fams.items()):
         nf = sum(f for _, f, _ in v)
         tag = f"{fam[:28]}  {nf}/{len(v)}"
-        if all(is_placeholder(glyphs[i], mask[i]) for _, _, i in v):
+        if is_excluded(styles[v[0][2]]["path"], fam):
+            flagged.append((tag + " DROP", v[0][2], v[0][0]))
+        elif all(is_placeholder(glyphs[i], mask[i]) for _, _, i in v):
             flagged.append((tag + " DROP", v[0][2], v[0][0]))
         elif is_small_caps_name(fam) or nf * 2 >= len(v):
             # show the style with the highest ratio: the least clear-cut one

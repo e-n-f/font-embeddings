@@ -14,7 +14,10 @@ SUPERSAMPLE = 4
 WIDTH_CLASS_PCT = {1: 50, 2: 62.5, 3: 75, 4: 87.5, 5: 100, 6: 112.5, 7: 125, 8: 150, 9: 200}
 WEIGHT_STOPS = [100, 200, 300, 400, 500, 600, 700, 800, 900]
 SKIP_NAME = re.compile(r"barcode|icon|emoji|symbol|ornament|dingbat|wingding|webdings|braille|"
-                       r"flags|blank|redacted|material|bitmap|pixel ?art", re.I)
+                       r"flags|blank|redacted|material|bitmap|pixel ?art|"
+                       # not text fonts, though their names don't say so
+                       r"yarndings|libertinus keyboard|linefont|wavefont|^flow (block|circular|rounded)|"
+                       r"betania patmos guide ?line|jsmath cm(ex|sy)10", re.I)
 
 
 @dataclass
@@ -49,14 +52,24 @@ def _name(tt, *ids):
     return "?"
 
 
-def _gf_category(path):
+def _gf_metadata(path):
     import os
     md = os.path.join(os.path.dirname(path), "METADATA.pb")
     try:
-        m = re.search(r'category:\s*"(\w+)"', open(md, encoding="utf8").read())
-        return m.group(1) if m else ""
+        return open(md, encoding="utf8").read()
     except OSError:
         return ""
+
+
+def _gf_category(path):
+    m = re.search(r'category:\s*"(\w+)"', _gf_metadata(path))
+    return m.group(1) if m else ""
+
+
+def is_excluded(path, family):
+    """Not a text font: a dingbat, barcode, placeholder or symbol font, by name
+    or by Google Fonts' own classification."""
+    return bool(SKIP_NAME.search(family)) or 'classifications: "SYMBOLS"' in _gf_metadata(path)
 
 
 def list_styles(path: str) -> list[Style]:
@@ -80,7 +93,7 @@ def list_styles(path: str) -> list[Style]:
         if not all(ord(c) in cmap for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"):
             continue
         family = _name(tt, 16, 1)
-        if SKIP_NAME.search(family) or "COLR" in tt or "CBDT" in tt or "sbix" in tt:
+        if is_excluded(path, family) or "COLR" in tt or "CBDT" in tt or "sbix" in tt:
             continue
         os2 = tt["OS/2"] if "OS/2" in tt else None
         base_w = float(os2.usWeightClass) if os2 else 400.0
