@@ -101,6 +101,9 @@ Get specimens into this layout in either of two ways:
 
   ![Geneva scan in the canonical layout](docs/geneva-extracted.png)
 
+  Letters that touch or overlap are split at their thinnest point. Crop away frames
+  and rules that touch the glyph rows, because they would be counted as ink.
+
   Pages with several fonts, like the Executive `ascii.png`, need cropping to one font per
   image first.
 
@@ -221,9 +224,8 @@ The shared decoder can only draw what it learned from the training fonts. A font
 quirks unlike anything in Google Fonts (curled terminals, swashes) comes out as the
 nearest ordinary design, even with `--refine`.
 
-`finetune` adapts the decoder to one font. It briefly trains the decoder layers that
-turn z into drawing decisions, using the glyphs the font has, while an anchor term keeps
-them close to the shared model. The result is a `.pt` file that works anywhere an
+`finetune` adapts the decoder to one font. It briefly trains the decoder on the glyphs
+the font has, while an anchor term keeps it close to the shared model. The result is a `.pt` file that works anywhere an
 embedding does.
 
 ```bash
@@ -241,9 +243,14 @@ with `--holdout`. Errors on the trained and held-out glyphs are printed as it go
 python -m fontspace finetune hp-spec.png --holdout hnVYJR -o hp-test.pt
 ```
 
+`--chars` trains on only some glyphs: everything else the font has is held out. For
+example, `--chars ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789` generates the lowercase and
+punctuation from capitals and digits alone.
+
 Edits and mixes are saved as plain `.npz` vectors without the fine-tuned decoder. Draw
-them with it using `decode … --decoder hp.pt`. `--scope all` trains the whole decoder
-instead of only its style layers.
+them with it using `decode … --decoder hp.pt`. `--scope style` trains only the layers
+that turn z into drawing decisions. In tests it carried the style over to unseen glyphs
+less well than the default, which trains the whole decoder.
 
 With the small 32 px test model, Hit Parade fine-tuned with `hnVYJR` held out:
 
@@ -252,6 +259,16 @@ With the small 32 px test model, Hit Parade fine-tuned with `hnVYJR` held out:
 * **Trained glyphs** (`m u W v y`) take on the font's quirks.
 * **Held-out glyphs and digits** only partly do. They get the weight and the
   wedge-like serifs, but not the curls or hooks.
+
+With a 64 px model (after 4,000 of 20,000 training steps), fine-tuned on all 65 of
+Hit Parade's glyphs, the missing digits and symbols are generated in the font's style:
+
+![Hit Parade completed by a fine-tuned 64 px model](docs/finetune-hit-parade-64.png)
+
+The printed error on held-out glyphs can rise during fine-tuning even when they look
+more like the font. The shared model hedges with blurry strokes, which this error
+measure treats leniently; fine-tuned glyphs commit to sharp strokes and are penalised
+heavily wherever those land slightly off. Judge by eye.
 
 ## Sharper glyphs: the diffusion renderer
 

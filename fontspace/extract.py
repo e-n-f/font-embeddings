@@ -10,7 +10,10 @@ image, top to bottom, giving the characters in that row in order.
     (headers, captions, rules)
 
 Rows are found from the horizontal ink profile, glyphs as connected components
-grouped by horizontal overlap (so i, j, ;, " and % stay whole).  Each glyph is
+grouped by horizontal overlap (so i, j, ;, " and % stay whole).  If a row has
+more pieces than the transcription, the pieces that make the narrowest glyphs are
+merged; if fewer (letters that touch or overlap), the widest is split at its
+thinnest column of ink.  Each glyph is
 then placed in a canonical cell with the baseline and cap height measured from
 the specimen, so its proportions survive.
 
@@ -114,6 +117,20 @@ def segment_row(binary, y0, y1, n_expected):
         a, b = clusters[i], clusters.pop(i + 1)
         a[1] = max(a[1], b[1])
         a[2] |= b[2]
+    # too few: glyphs that touch or overlap.  Split the widest cluster (relative to
+    # the row's median width) at its thinnest column of ink, away from its edges.
+    tries = 0
+    while 0 < len(clusters) < n_expected and tries < 4 * n_expected:
+        tries += 1
+        widths = np.array([c[1] - c[0] for c in clusters], float)
+        i = int(np.argmax(widths))
+        x0, x1, ks = clusters[i]
+        ink = np.isin(lab[:, x0:x1], list(ks)).sum(0).astype(float)
+        lo, hi = int(0.25 * len(ink)), int(0.75 * len(ink))
+        if hi - lo < 2:
+            break
+        cut = x0 + lo + int(np.argmin(ink[lo:hi]))
+        clusters[i:i + 1] = [[x0, cut, set(ks)], [cut, x1, set(ks)]]
     return lab, clusters
 
 
