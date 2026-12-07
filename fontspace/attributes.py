@@ -6,6 +6,9 @@
     italic    = mean of z(italic) - z(roman)   (same family, weight, width)
     condensed = mean of z(width 75) - z(width 100)
     expanded  = mean of z(width 125) - z(width 100)
+    small_caps = mean of z(Family SC) - z(Family)  (same weight, italic, width); the
+                SC families' lowercase slots hold small capitals.  Subtracting it repairs
+                lowercase that drifts towards small capitals when only capitals are seen.
     serif, sans_serif, display, handwriting, monospace = category mean - overall mean
                 (Google Fonts METADATA categories; unpaired, so cruder)
 """
@@ -28,6 +31,23 @@ def embed_all(model, data, dev, batch=16):
         mu, _ = model.encode(torch.from_numpy(g).to(dev), torch.from_numpy(m).to(dev))
         out.append(mu.cpu().numpy())
     return np.concatenate(out)
+
+
+def small_caps_pairs(Z, labels):
+    """z(Family SC ...) - z(Family ...) for every style that has a regular twin.
+
+    Noto's "SC" families are Simplified Chinese, not small caps, and are skipped.
+    """
+    idx = {l: i for i, l in enumerate(labels)}
+    out = []
+    for l, i in idx.items():
+        fam = l.split(" w")[0]
+        if not fam.endswith(" SC") or fam.startswith("Noto"):
+            continue
+        twin = l.replace(" SC", "", 1)
+        if twin in idx:
+            out.append(Z[i] - Z[idx[twin]])
+    return out
 
 
 def compute_directions(model, data, dev, out_dir=None):
@@ -53,6 +73,8 @@ def compute_directions(model, data, dev, out_dir=None):
         for name, w in (("condensed", 75), ("expanded", 125)):
             if 100 in g and w in g:
                 pairs[name].append(Z[g[w]] - Z[g[100]])
+
+    pairs["small_caps"] = small_caps_pairs(Z, [s.label for s in S])
 
     dirs = {k: np.mean(v, 0) for k, v in pairs.items() if len(v) >= 3}
     counts = {k: len(v) for k, v in pairs.items()}

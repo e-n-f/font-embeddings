@@ -420,14 +420,22 @@ def _direction(run, name):
 
 
 def cmd_edit(a, run):
-    z = load_embedding(run, a.embedding).copy()
+    z, dec = load_font(run, a.embedding)
+    z = z.copy()
     for kv in a.add:
         name, amt = kv.rsplit("=", 1) if "=" in kv else (kv, "1")
         z += float(amt) * _direction(run, name)
     for kv in a.toward:          # move a fraction of the way towards another font
         name, amt = kv.rsplit("=", 1)
         z += float(amt) * (load_embedding(run, name) - z)
-    save_embedding(a.out, z, source=a.embedding, edits=" ".join(a.add + a.toward))
+    edits = " ".join(a.add + a.toward)
+    if dec is None:
+        save_embedding(a.out, z, source=a.embedding, edits=edits)
+        return
+    out = a.out if a.out.endswith(".pt") else os.path.splitext(a.out)[0] + ".pt"
+    torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec,
+                    source=a.embedding, holdout="", edits=edits), out)
+    print(f"wrote {out} (keeps the fine-tuned decoder)", file=sys.stderr)
 
 
 def cmd_mix(a, run):
