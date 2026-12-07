@@ -51,8 +51,11 @@ def small_caps_pairs(Z, labels):
 
 
 def compute_directions(model, data, dev, out_dir=None):
-    Z = embed_all(model, data, dev)
-    S = data.styles
+    # fonts the dataset masks out entirely (dingbats, placeholders) have no glyphs
+    # to encode: leave them out of the directions and the library
+    keep = np.flatnonzero(data.mask.sum(1) >= 16)
+    Z = embed_all(model, data, dev)[keep]
+    S = [data.styles[i] for i in keep]
     pairs = defaultdict(list)
 
     by_fiw = defaultdict(dict)    # (family, italic, width) -> weight -> idx
