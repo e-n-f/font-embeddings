@@ -133,14 +133,22 @@ weights 100–900, roman/italic and wide/narrow widths where those axes exist, a
 duplicates. Expect roughly 10k styles and about 4 GB at 64 px.
 
 At the end, `build` marks the lowercase of small-caps families (`... SC`) and of
-caps-only/unicase fonts (lowercase letters that are just the capitals rescaled) as
-missing. Otherwise the model learns that lowercase may look like the capitals, and an
+caps-only/unicase families (most styles' lowercase has no ascenders: b d h k l no
+taller than a e n o x) as missing, and drops placeholder fonts whose letters are
+all the same shape. Otherwise the model learns that lowercase may look like the capitals, and an
 `n` or `r` inferred from capitals alone drifts toward a small capital. The list of
 affected families goes to `data64/smallcaps.txt`. For a dataset built before this
 step existed:
 
 ```bash
 python -m fontspace.dataset unsmallcap --data data64
+```
+
+To check its choices by eye, draw one row per affected family, with families it
+nearly flagged below a rule:
+
+```bash
+python -m fontspace.dataset smallcaps-sheet --data data64 --out smallcaps.png
 ```
 
 ```bash

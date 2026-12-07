@@ -8,7 +8,8 @@ writes data/glyphs.u8 (raw uint8 [N, 94, res, res], 255 = ink), data/mask.npy
     python -m fontspace.dataset unsmallcap --data data
 
 marks the lowercase of small-caps and caps-only fonts as missing, so that the
-model never learns "lowercase may look like the capitals".  build does this
+model never learns "lowercase may look like the capitals".  Caps-only and
+unicase fonts are recognised by their lowercase having no ascenders.  build does this
 automatically; run it by hand on a dataset built before it existed.  The
 original mask is kept as mask.with-smallcaps.npy.
 """
@@ -100,29 +101,44 @@ def _crop(a):
     return a[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
 
 
-def caps_likeness(g, m, letters="aegnr"):
-    """Median IoU between each lowercase letter and its capital scaled to the
-    same box.  About 0.9 for small caps and unicase, 0.4 for ordinary fonts."""
-    from PIL import Image
-    s = []
-    for c in letters:
-        lo, up = CHAR_INDEX[c], CHAR_INDEX[c.upper()]
-        if not (m[lo] and m[up]):
-            continue
-        a, b = _crop(g[lo]), _crop(g[up])
-        if a is None or b is None:
-            continue
-        b = np.asarray(Image.fromarray(b).resize((a.shape[1], a.shape[0]), Image.BILINEAR))
-        A, B = a > 127, b > 127
-        s.append((A & B).sum() / max((A | B).sum(), 1))
-    return float(np.median(s)) if len(s) >= 4 else 0.0
+def _height(g):
+    ys = np.nonzero((g > 127).any(1))[0]
+    return ys.max() - ys.min() + 1 if len(ys) else 0
+
+
+def ascender_ratio(g, m):
+    """Median height of b d h k l over that of a c e m n o r s u v w x z.
+    About 1.4 for an ordinary lowercase (1.19 at the 5th percentile, heavy and
+    blobby fonts included); 1.0 when the lowercase is small caps or the
+    capitals again.  0 if too few of those glyphs exist to tell."""
+    up = [_height(g[CHAR_INDEX[c]]) for c in "bdhkl" if m[CHAR_INDEX[c]]]
+    lo = [_height(g[CHAR_INDEX[c]]) for c in "acemnorsuvwxz" if m[CHAR_INDEX[c]]]
+    up, lo = [h for h in up if h], [h for h in lo if h]
+    if len(up) < 3 or len(lo) < 5:
+        return 0.0
+    return float(np.median(up) / np.median(lo))
+
+
+def caps_like(g, m, threshold=1.1):
+    r = ascender_ratio(g, m)
+    return 0 < r < threshold, r
+
+
+def is_placeholder(g, m):
+    """Fonts that draw every letter as the same shape (Flow Block, Betania
+    Patmos GuideLine, ...): distinct capitals are pixel-identical."""
+    cs = [g[CHAR_INDEX[c]] > 127 for c in "ABEGHNRS" if m[CHAR_INDEX[c]]]
+    if len(cs) < 4:
+        return False
+    same = [(a & b).sum() > 0.99 * max((a | b).sum(), 1) for a, b in zip(cs, cs[1:])]
+    return np.mean(same) > 0.5
 
 
 def is_small_caps_name(family):
     return (family.endswith(" SC") or " SC " in family) and not family.startswith("Noto")
 
 
-def unsmallcap(root, threshold=0.8):
+def unsmallcap(root, threshold=1.1):
     meta = json.load(open(os.path.join(root, "meta.json")))
     res, styles = meta["res"], meta["styles"]
     mpath = os.path.join(root, "mask.npy")
@@ -133,17 +149,25 @@ def unsmallcap(root, threshold=0.8):
     glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
                        shape=(len(styles), N_GLYPHS, res, res))
     flagged = defaultdict(list)
+    fams = defaultdict(list)
     for i, st in enumerate(styles):
-        fam = st["family"]
+        fams[st["family"]].append(i)
+    for fam, ii in fams.items():
+        if all(is_placeholder(glyphs[i], mask[i]) for i in ii):
+            mask[ii] = False
+            flagged[fam] = ["placeholder: whole font dropped"] * len(ii)
+            continue
         if is_small_caps_name(fam):
             why = "SC name"
         else:
-            sc = caps_likeness(glyphs[i], mask[i])
-            if sc <= threshold:
+            # caps-only if most of the family's styles lack ascenders; one or two
+            # extreme widths of an ordinary family can fail the test on their own
+            rs = [caps_like(glyphs[i], mask[i], threshold) for i in ii]
+            if sum(f for f, _ in rs) * 2 < len(ii):
                 continue
-            why = f"lowercase = caps ({sc:.2f})"
-        mask[i, LOWER] = False
-        flagged[fam].append(why)
+            why = f"no ascenders ({np.median([r for _, r in rs]):.2f})"
+        mask[np.ix_(ii, LOWER)] = False
+        flagged[fam] = [why] * len(ii)
     np.save(mpath, mask)
     with open(os.path.join(root, "smallcaps.txt"), "w") as f:
         for fam in sorted(flagged):
@@ -151,6 +175,58 @@ def unsmallcap(root, threshold=0.8):
     n = sum(len(v) for v in flagged.values())
     print(f"lowercase masked in {n} styles of {len(flagged)} families "
           f"(list in {root}/smallcaps.txt)", file=sys.stderr)
+
+
+def smallcaps_sheet(root, out, near=1.25, threshold=1.1):
+    """One row per family that unsmallcap flags (and, below a rule, those with
+    an ascender ratio between threshold and near that it lets through): the
+    family name, how many of its styles are flagged, the ratio, then
+    Aa Bb Ee Gg Hh Nn Rr from the original glyphs."""
+    from PIL import Image, ImageDraw
+    meta = json.load(open(os.path.join(root, "meta.json")))
+    res, styles = meta["res"], meta["styles"]
+    backup = os.path.join(root, "mask.with-smallcaps.npy")
+    mask = np.load(backup if os.path.exists(backup) else os.path.join(root, "mask.npy"))
+    glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
+                       shape=(len(styles), N_GLYPHS, res, res))
+    fams = defaultdict(list)   # family -> [(ratio, failed, style index)]
+    for i, st in enumerate(styles):
+        flag, r = caps_like(glyphs[i], mask[i], threshold)
+        fams[st["family"]].append((r, flag, i))
+    flagged, near_miss = [], []
+    for fam, v in sorted(fams.items()):
+        nf = sum(f for _, f, _ in v)
+        tag = f"{fam[:28]}  {nf}/{len(v)}"
+        if all(is_placeholder(glyphs[i], mask[i]) for _, _, i in v):
+            flagged.append((tag + " DROP", v[0][2], v[0][0]))
+        elif is_small_caps_name(fam) or nf * 2 >= len(v):
+            # show the style with the highest ratio: the least clear-cut one
+            r, _, i = max(v)
+            flagged.append((tag + (" SC" if is_small_caps_name(fam) else ""), i, r))
+        elif nf or any(threshold <= r < near for r, _, _ in v):
+            r, _, i = min(x for x in v if x[0] >= threshold or x[1])
+            near_miss.append((tag, i, r))
+    pairs = "AaBbEeGgHhNnRr"
+    cell, label = res // 2 + 4, 230
+    rows = flagged + [None] + near_miss
+    img = Image.new("L", (label + cell * (len(pairs) * 3 // 2), cell * len(rows) + 4), 255)
+    d = ImageDraw.Draw(img)
+    for r, row in enumerate(rows):
+        y = r * cell + 2
+        if row is None:
+            d.line([(0, y + cell // 2), (img.width, y + cell // 2)], fill=0)
+            d.text((4, y + 2), f"kept: ratio {threshold}-{near}, or a minority of styles fail:", fill=0)
+            continue
+        name, i, r = row
+        d.text((4, y + cell // 3), f"{name}  {r:.2f}", fill=0)
+        for j, c in enumerate(pairs):
+            if not mask[i, CHAR_INDEX[c]]:
+                continue
+            g = Image.fromarray(255 - np.asarray(glyphs[i, CHAR_INDEX[c]]))
+            g = g.resize((cell - 4, cell - 4), Image.LANCZOS)
+            img.paste(g, (label + (j + j // 2) * cell, y))
+    img.save(out)
+    print(f"{len(flagged)} flagged, {len(near_miss)} near misses -> {out}", file=sys.stderr)
 
 
 class FontData:
@@ -164,12 +240,15 @@ class FontData:
         self.glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
                                 shape=(n, N_GLYPHS, self.res, self.res))
         self.mask = np.load(os.path.join(root, "mask.npy"))
-        fams = sorted({s.family for s in self.styles})
+        usable = self.mask.sum(1) >= 16   # placeholder fonts are masked out entirely
+        fams = sorted({s.family for s, u in zip(self.styles, usable) if u})
         rng = np.random.default_rng(seed)
         val_fams = set(rng.choice(fams, max(1, int(len(fams) * val_frac)), replace=False)) \
             if len(fams) > 10 else set()
-        self.val_idx = np.array([i for i, s in enumerate(self.styles) if s.family in val_fams], int)
-        self.train_idx = np.array([i for i, s in enumerate(self.styles) if s.family not in val_fams], int)
+        self.val_idx = np.array([i for i, s in enumerate(self.styles)
+                                 if usable[i] and s.family in val_fams], int)
+        self.train_idx = np.array([i for i, s in enumerate(self.styles)
+                                   if usable[i] and s.family not in val_fams], int)
 
         # attribute targets: weight, italic, width (normalised roughly to [-1, 1])
         self.attr = np.array([[(s.weight - 400) / 300, float(s.italic), (s.width - 100) / 25]
@@ -212,10 +291,16 @@ def main():
     b.add_argument("--workers", type=int, default=os.cpu_count())
     u = sub.add_parser("unsmallcap", help="mask the lowercase of small-caps / caps-only fonts")
     u.add_argument("--data", required=True)
-    u.add_argument("--threshold", type=float, default=0.8)
+    u.add_argument("--threshold", type=float, default=1.1)
+    v = sub.add_parser("smallcaps-sheet", help="image of what unsmallcap flags, to check by eye")
+    v.add_argument("--data", required=True)
+    v.add_argument("--out", default="smallcaps.png")
+    v.add_argument("--near", type=float, default=1.25)
     a = p.parse_args()
     if a.cmd == "build":
         build(a.fonts, a.out, a.res, a.workers)
+    elif a.cmd == "smallcaps-sheet":
+        smallcaps_sheet(a.data, a.out, a.near)
     else:
         unsmallcap(a.data, a.threshold)
 
