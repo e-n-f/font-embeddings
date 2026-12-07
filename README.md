@@ -101,6 +101,9 @@ Get specimens into this layout in either of two ways:
 
   ![Geneva scan in the canonical layout](docs/geneva-extracted.png)
 
+  Letters that touch or overlap are split at their thinnest point. Crop away frames
+  and rules that touch the glyph rows, because they would be counted as ink.
+
   Pages with several fonts, like the Executive `ascii.png`, need cropping to one font per
   image first.
 
