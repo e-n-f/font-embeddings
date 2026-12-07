@@ -40,7 +40,9 @@ class Run:
         st = torch.load(os.path.join(path, "model.pt"), map_location=self.dev)
         self.model = FontVAE(**st["cfg"]).to(self.dev).eval()
         self.model.load_state_dict(st["model"])
+        self.base_dec = {k: v.detach().clone() for k, v in self.model.dec.state_dict().items()}
         self.res = st["cfg"]["res"]
+        self.zdim = st["cfg"].get("zdim", 128)
         ap = os.path.join(path, "attributes.npz")
         self.attrs = dict(np.load(ap)) if os.path.exists(ap) else {}
         lp = os.path.join(path, "library.npz")
@@ -223,6 +225,102 @@ def load_embedding(run, spec, chars=None, refine=0):
     return z
 
 
+def load_font(run, spec):
+    """(z, decoder state or None) without touching the run's decoder; for blending."""
+    if spec.endswith(".pt"):
+        ft = torch.load(spec, map_location="cpu")
+        return ft["z"].numpy(), ft["decoder"]
+    run._ft_applied = "(blend)"   # load_embedding must not swap decoders behind our back
+    z = load_embedding(run, spec)
+    run._ft_applied = None
+    return z, None
+
+
+def space_centre(run):
+    """The average font: library mean if there is one, else the prior mean."""
+    if run.library is not None:
+        return run.library["z"].mean(0)
+    return np.zeros(run.zdim, np.float32)
+
+
+def combine(zs, w, centre, spherical=True):
+    """Weighted combination of embeddings.
+
+    Straight: the weighted mean, which cuts corners through the interior of the
+    space towards the average font.  Spherical: directions from the average font
+    are averaged on the sphere and the distance from it is the weighted mean
+    distance, so the result stays as distinctive as its inputs.  For two inputs
+    this is slerp (exactly, via the two-point formula).
+    """
+    zs = np.asarray(zs, np.float64); w = np.asarray(w, np.float64) / np.sum(w)
+    if not spherical:
+        return (w[:, None] * zs).sum(0).astype(np.float32)
+    u = zs - centre
+    r = np.linalg.norm(u, axis=1)
+    dirs = u / np.maximum(r, 1e-8)[:, None]
+    if len(zs) == 2:
+        om = np.arccos(np.clip(dirs[0] @ dirs[1], -1, 1))
+        if om > 1e-4:
+            t = w[1]
+            d = (np.sin((1 - t) * om) * dirs[0] + np.sin(t * om) * dirs[1]) / np.sin(om)
+            return (centre + (w @ r) * d).astype(np.float32)
+    d = (w[:, None] * dirs).sum(0)
+    d /= max(np.linalg.norm(d), 1e-8)
+    return (centre + (w @ r) * d).astype(np.float32)
+
+
+def blend_decoders(run, decs, w):
+    """Weighted average of fine-tuned decoder weights; inputs without one count as the shared decoder."""
+    if all(d is None for d in decs):
+        return None
+    w = np.asarray(w, np.float64) / np.sum(w)
+    keys = set().union(*(d.keys() for d in decs if d is not None))
+    out = {}
+    for k in keys:
+        acc = 0
+        for d, wi in zip(decs, w):
+            v = d[k] if d is not None and k in d else run.base_dec[k]
+            acc = acc + float(wi) * v.to(run.dev).float()
+        out[k] = acc
+    return out
+
+
+def use_blend(run, state):
+    sd = dict(run.base_dec)
+    if state is not None:
+        sd.update(state)
+    run.model.dec.load_state_dict(sd)
+
+
+def ghostliness(glyph):
+    """Mid-grey ink away from the glyph's edges, as a share of its ink.
+
+    A clean glyph is only grey along its anti-aliased rim; a superimposition of
+    two incompatible forms (a 'g' halfway between double- and single-storey) has
+    grey areas inside it.
+    """
+    from scipy import ndimage
+    on = glyph > 0.5
+    if on.sum() < 1:
+        return 0.0
+    rim = ndimage.binary_dilation(on, iterations=2) & ~ndimage.binary_erosion(on, iterations=2)
+    return float(((glyph > 0.15) & (glyph < 0.85) & ~rim).sum() / on.sum())
+
+
+def snap_ghosts(frames, threshold=0.012):
+    """frames: [T, N_GLYPHS, H, W].  Replace ghosted glyphs by the nearest clean frame's glyph."""
+    T = len(frames)
+    out = frames.copy()
+    for gi in range(frames.shape[1]):
+        bad = np.array([ghostliness(frames[t, gi]) > threshold for t in range(T)])
+        if not bad.any() or bad.all():
+            continue
+        clean = np.flatnonzero(~bad)
+        for t in np.flatnonzero(bad):
+            out[t, gi] = frames[clean[np.argmin(np.abs(clean - t))], gi]
+    return out
+
+
 def save_embedding(path, z, **info):
     np.savez(path, z=np.asarray(z, np.float32), **{k: str(v) for k, v in info.items()})
     print(f"wrote {path}", file=sys.stderr)
@@ -237,7 +335,7 @@ def text_image(glyphs, text, cell, gap=0.06, space=0.28):
             pieces.append(np.zeros((cell, int(space * cell)), np.float32))
             continue
         g = glyphs[CHAR_INDEX[ch]]
-        cols = np.flatnonzero(g.max(0) > 0.1)
+        cols = np.flatnonzero(g.max(0) > 0.2)   # ignore faint specks
         if len(cols):
             pieces.append(g[:, cols[0]:cols[-1] + 1])
         pieces.append(np.zeros((cell, int(gap * cell)), np.float32))
@@ -333,20 +431,36 @@ def cmd_edit(a, run):
 
 
 def cmd_mix(a, run):
-    zs = np.stack([load_embedding(run, e) for e in a.embeddings])
+    fonts = [load_font(run, e) for e in a.embeddings]
+    zs = np.stack([f[0] for f in fonts])
     w = np.array(a.weights if a.weights else [1.0] * len(zs), np.float32)
     if len(w) != len(zs):
         sys.exit("need one weight per embedding")
-    z = (w[:, None] * zs).sum(0) / w.sum()
-    save_embedding(a.out, z, source=" ".join(a.embeddings), weights=list(w))
+    z = combine(zs, w, space_centre(run), spherical=not a.straight)
+    dec = blend_decoders(run, [f[1] for f in fonts], w)
+    if dec is None:
+        save_embedding(a.out, z, source=" ".join(a.embeddings), weights=list(w))
+        return
+    out = a.out if a.out.endswith(".pt") else os.path.splitext(a.out)[0] + ".pt"
+    torch.save(dict(z=torch.from_numpy(z), decoder={k: v.cpu() for k, v in dec.items()},
+                    source=" ".join(a.embeddings), holdout=""), out)
+    print(f"wrote {out} (fine-tuned decoders blended too)", file=sys.stderr)
 
 
 def cmd_interp(a, run):
-    za, zb = load_embedding(run, a.a), load_embedding(run, a.b)
-    rows = []
-    for t in np.linspace(0, 1, a.steps):
-        glyphs = run.decode((1 - t) * za + t * zb, a.cell, a.sharpen)
-        rows.append(text_image(glyphs, a.text, a.cell))
+    (za, da), (zb, db) = load_font(run, a.a), load_font(run, a.b)
+    centre = space_centre(run)
+    ts = np.linspace(0, 1, a.steps)
+    frames = []
+    for t in ts:
+        z = combine([za, zb], [1 - t, t], centre, spherical=not a.straight)
+        use_blend(run, blend_decoders(run, [da, db], [1 - t, t]))
+        frames.append(run.decode(z, a.cell, a.sharpen))
+    use_blend(run, None)
+    frames = np.stack(frames)
+    if a.snap:
+        frames = snap_ghosts(frames)
+    rows = [text_image(g, a.text, a.cell) for g in frames]
     stack(rows, pad=a.cell // 8).save(a.out)
     print(f"wrote {a.out}", file=sys.stderr)
 
@@ -393,6 +507,10 @@ def main(argv=None):
         else:
             s.add_argument("a"); s.add_argument("b"); s.add_argument("--steps", type=int, default=7)
             s.add_argument("--text", default="Hamburgefonts")
+            s.add_argument("--straight", action="store_true",
+                           help="interpolate in a straight line (default: spherical, around the average font)")
+            s.add_argument("--snap", action="store_true",
+                           help="replace glyphs caught between two incompatible forms by the nearest clean step")
         s.add_argument("-o", "--out", required=True)
         s.add_argument("--cell", type=int, default=SPECIMEN_CELL)
         s.add_argument("--sharpen", type=float, default=1.0)
@@ -421,6 +539,7 @@ def main(argv=None):
 
     s = sub.add_parser("mix"); s.add_argument("embeddings", nargs="+"); s.add_argument("-o", "--out", required=True)
     s.add_argument("--weights", type=float, nargs="+")
+    s.add_argument("--straight", action="store_true", help="weighted mean instead of spherical averaging")
 
     sub.add_parser("attrs")
     s = sub.add_parser("library"); s.add_argument("--search")

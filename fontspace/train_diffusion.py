@@ -28,7 +28,7 @@ from .dataset import FontData
 from .diffusion import GlyphUNet, sample, vae_coarse
 from .layout import CHAR_INDEX, DEMO_WORD, compose_specimen
 from .model import FontVAE
-from .train import pick_device, sample_subsets, sample_targets
+from .train import memory_report, pick_device, sample_subsets, sample_targets
 
 
 def load_vae(run, dev):
@@ -133,7 +133,9 @@ def main():
     rng = np.random.default_rng(step + 12345)
     t0, acc = time.time(), 0.0
     net.train()
+    first = step
     while step < a.steps:
+        ts = time.time()
         idx = rng.choice(data.train_idx, a.batch, replace=False)
         g_np, m_np = data.batch(idx)
         g = torch.from_numpy(g_np).to(dev)
@@ -165,6 +167,8 @@ def main():
                 pe.lerp_(pn, 1 - d)
         step += 1
         acc += loss.item()
+        if step - first in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
+            print(f"  step {step} took {time.time() - ts:.2f}s{memory_report(dev)}", flush=True)
         if step % a.log_every == 0:
             print(f"step {step} loss {acc / a.log_every:.4f} | "
                   f"{a.log_every / (time.time() - t0):.2f} it/s", flush=True)

@@ -215,6 +215,25 @@ python -m fontspace mix geneva.npz "lib:Alegreya w400" --weights 1 1 -o avg.npz
 python -m fontspace interp geneva.npz "lib:Alegreya w700 italic" -o interp.png --steps 9
 ```
 
+Both are spherical by default. They move around the average font (the mean of the
+library) rather than in a straight line through it, keeping the distance from the average
+between the inputs' distances. A straight line between two dissimilar fonts passes close
+to the average font: the Times–Helvetica midpoint is more generic than 95% of training
+fonts. Spherical keeps stroke contrast and terminal detail and commits to one form where
+the inputs differ. Use `--straight` for a plain weighted mean.
+
+Fine-tuned fonts (`.pt`) can be mixed and interpolated too; their decoders are blended
+with the same weights, and `mix` then writes a `.pt`:
+
+```bash
+python -m fontspace interp times.pt helvetica.pt -o timesvetica.png --steps 11 --snap
+```
+
+Glyphs whose forms are incompatible, like Times's double-storey `g` and Helvetica's
+single-storey one, still pass through a ghostly superimposition somewhere along the way.
+`--snap` detects these (grey ink away from the glyph's edges) and replaces each with the
+same glyph from the nearest clean step.
+
 `decode` and `interp` upsample the decoder's logits before thresholding. This gives clean
 128 px glyphs from a 64 px model; `--sharpen 2` makes edges harder.
 
