@@ -193,7 +193,8 @@ class Run:
             with torch.no_grad():
                 zk = zt.detach() if keep_z is None else torch.tensor(
                     np.asarray(keep_z, np.float32), device=self.dev)
-                pb_all = torch.sigmoid(dec(zk.expand(len(unseen), -1), emb(slots[unseen])))
+                pb_full = torch.sigmoid(dec(zk.expand(len(slots), -1), emb(slots)))
+                pb_all = pb_full[unseen]
                 # generous all-or-nothing limits, the same both ways, so that inside them
                 # the specimen's style is free and nothing is pulled halfway (which
                 # blurs): ink may go anywhere within tol of what the shared decoder draws
@@ -210,6 +211,19 @@ class Run:
                 # sure ones, drawn at 30-50%, stays allowed though not required).
                 closed = -F.max_pool2d(-F.max_pool2d(sure_all, 2 * tol + 1, 1, tol), 2 * tol + 1, 1, tol)
                 near_all = near_all * (1 - closed * (pb_all < 0.3).float())
+                # a glyph drawn almost the same as another (Q and O, l and I) is told
+                # apart from it by ink the shared decoder may draw only faintly, such
+                # as Q's tail; that ink is required too, though other faint strokes
+                # (a hedged foot on r) are not
+                full = (pb_full > 0.5).flatten(1).float()
+                inter = full @ full.T
+                iou = inter / (full.sum(1)[:, None] + full.sum(1)[None] - inter).clamp(min=1)
+                iou.fill_diagonal_(-1)
+                best, twin = iou[unseen].max(1)
+                apart = ((pb_all - pb_full[twin] > 0.2) & (pb_all > 0.1)).float() \
+                    * (best > 0.85).float()[:, None, None, None]
+                sure_all = torch.maximum(sure_all, apart)
+                near_all = torch.maximum(near_all, apart)
 
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
