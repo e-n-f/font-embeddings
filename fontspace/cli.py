@@ -155,8 +155,8 @@ class Run:
 
         keep guards the glyphs the specimen does not show.  Each step, keep_n of them
         are drawn by the shared decoder too, and the fine-tuned drawing is penalised
-        for ink more than a couple of pixels away from any of the shared drawing's ink,
-        for gaps in the middle of its strokes, and for more or less ink overall.  Serifs and stroke shapes can
+        for ink more than a few pixels away from any of the shared drawing's ink and
+        for gaps in the middle of its strokes.  Serifs and stroke shapes can
         change, but strokes cannot appear or vanish, so the specimen's E cannot lend
         its middle arm to F and L.
         """
@@ -185,25 +185,23 @@ class Run:
             p.requires_grad_(False)
         unseen = torch.from_numpy(np.flatnonzero(~train)).to(self.dev)
         rng = torch.Generator(device="cpu").manual_seed(seed)
-        tol = max(1, self.res // 32)         # how far ink may move from the shared drawing
+        tol = max(1, self.res // 20)         # how far ink may move from the shared drawing
 
         def keep_loss():
             pick = unseen[torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)]
             zz = zt.expand(len(pick), -1)
             with torch.no_grad():
-                # soft, not thresholded: thin or faintly drawn glyphs (= ~ _) must count
-                # as ink, or the whole glyph would look like stray ink and be erased
+                # generous all-or-nothing limits, so that inside them the specimen's
+                # style is free and nothing is pulled halfway (which blurs): ink may go
+                # anywhere within tol of what the shared decoder draws even faintly
+                # (= ~ _ are often drawn below 50%), and must stay in its clear interiors
                 pb = torch.sigmoid(base(zz.detach(), emb(slots[pick])))
-                near = (F.max_pool2d(pb, 2 * tol + 1, 1, tol) / 0.3).clamp(max=1)   # near any ink
-                core = -F.max_pool2d(-pb, 3, 1, 1)      # soft erosion: stroke interiors, not edges
+                near = (F.max_pool2d(pb, 2 * tol + 1, 1, tol) > 0.1).float()
+                core = (-F.max_pool2d(-pb, 3, 1, 1) > 0.5).float()
             lg = dec(zz, emb(slots[pick]))
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") * (1 - near)
-            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * core.pow(2)
-            # and the same amount of ink overall, so strokes neither thicken nor thin out
-            mass = torch.sigmoid(lg).flatten(1).sum(1)
-            ref = pb.flatten(1).sum(1)
-            weight = 100 * ((mass - ref) / (ref + 10)).pow(2)
-            return ((stray + gap).flatten(1).sum(1) + weight).mean()
+            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * core
+            return (stray + gap).flatten(1).sum(1).mean()
 
         def err(ids):
             with torch.no_grad():
