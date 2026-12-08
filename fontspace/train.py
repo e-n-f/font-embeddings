@@ -28,8 +28,8 @@ import torch
 import torch.nn.functional as F
 
 from .dataset import FontData
-from .forms import (CHAR_SLOTS, VARIANT_CHARS, VARIANT_OF_CHAR, form_groups, from_slots,
-                    pick_forms)
+from .forms import (CHAR_SLOTS, LABELLED, N_FORMS, VARIANT_CHARS, VARIANT_OF_CHAR, form_groups,
+                    from_slots, pick_forms)
 from .layout import CHAR_INDEX, N_GLYPHS, DEMO_WORD, compose_specimen
 from .model import FontVAE
 
@@ -285,6 +285,8 @@ def main():
     attr_t = torch.from_numpy(data.attr).to(dev)
     labels_t = torch.from_numpy(data.form_labels).to(dev)
     t0, hist = time.time(), {}
+    learned = [v for v, c in enumerate(VARIANT_CHARS) if c not in LABELLED]
+    wins = np.zeros((len(VARIANT_CHARS), max(N_FORMS)))   # how often each learned form is trained
     model.train()
     while step < a.steps:
         ts = time.time()
@@ -338,6 +340,9 @@ def main():
         sched.step()
         step += 1
 
+        with torch.no_grad():
+            w = (var >= 0) & (lab < 0)
+            np.add.at(wins, (var[w].cpu().numpy(), choice[w].cpu().numpy()), 1)
         for k, v in dict(rec=rec_best.mean(), kl=kl, cons=cons, lin=lin, attr=attr, form=form).items():
             hist[k] = hist.get(k, 0.0) + float(v.detach())
         if step in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
@@ -348,6 +353,13 @@ def main():
             print(f"step {step} " + " ".join(f"{k} {v / a.log_every:.2f}" for k, v in hist.items())
                   + f" | {a.log_every / dt:.2f} it/s", flush=True)
             hist, t0 = {}, time.time()
+        if step % (10 * a.log_every) == 0 and wins.sum():
+            # share of training examples each learned form won: a form near 0% is unused
+            print("  learned forms used: " + ", ".join(
+                f"{VARIANT_CHARS[v]} " + "/".join(f"{100 * x / max(1, wins[v].sum()):.0f}"
+                                                  for x in wins[v, :N_FORMS[v]]) + "%"
+                for v in learned), flush=True)
+            wins[:] = 0
         if step % a.save_every == 0 or step == a.steps:
             torch.save(dict(model=model.state_dict(), cfg=model.cfg, opt=opt.state_dict(),
                             sched=sched.state_dict(), step=step), ck)
