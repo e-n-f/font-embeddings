@@ -1,0 +1,29 @@
+# Specimens
+
+Specimen sheets (`spec.png`) made from scans, photos and fonts during development. Each is
+a 16×6 grid of 128-pixel cells in CHARSET order (`!` to `~`), with blank cells for
+characters the source doesn't show, ready for `encode`, `refine` or `finetune`:
+
+```bash
+python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
+```
+
+| File | Source |
+|---|---|
+| black-face.png | black-face capitals, from a scan |
+| cartoon.png | cartoon-style outline capitals, from a scan |
+| ggb-sign.png | sign lettering, from a photo |
+| ggb-sign-2.png | the same lettering, from a second image |
+| hendersons-sign-painter-roman.png | roman capitals from Henderson's sign painter book |
+| highway-61-revisited.png | rendered from the Highway 61 Revisited font |
+| hit-parade.png | Hit Parade capitals and lowercase |
+| la-signs.png | Los Angeles sign lettering, from screenshots |
+| new-york-12.png, new-york-24.png, new-york-blend.png | rendered from the New York font's 12 and 24 point optical sizes, and a blend |
+| palo-alto-signs.png | Palo Alto street-sign lettering |
+| prince-valiant.png | Prince Valiant capitals (the crop in valiant.zip) |
+| prince-valiant-earlier-crop.png | an earlier Prince Valiant crop |
+| series-d-square.png | square-letter Series D sign capitals and digits |
+| ups-1950s.png | 1950s UPS lettering |
+
+`finetune` notes: plain fonts whose lowercase grows feet or serifs (Series D) do better with
+`--keep-sure 0.5`.
