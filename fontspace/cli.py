@@ -472,10 +472,10 @@ def cmd_finetune(a, run):
     z = run.encode(glyphs, mask & ~holdout)[0]
     if a.refine:
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
-    z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor)
-    forms = np.full(len(VARIANT_CHARS), -1, np.int8)
+    forms = np.full(len(VARIANT_CHARS), -1, np.int8)   # the forms it is fitted in
     for k, v in run.match_forms(z, glyphs, mask & ~holdout).items():
         forms[k] = v
+    z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
