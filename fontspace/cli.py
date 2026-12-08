@@ -142,7 +142,8 @@ class Run:
 
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
-    def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2):
+    def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2,
+                 keep=1.0, keep_n=16, seed=0):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -151,6 +152,13 @@ class Run:
         anchor pulls weights back towards the shared model, so the result stays
         close to the space.  Glyphs in `holdout` are not trained on: their error is
         reported, to see whether what is learned transfers to unseen glyphs.
+
+        keep guards the glyphs the specimen does not show.  Each step, keep_n of them
+        are drawn by the shared decoder too, and the fine-tuned drawing is penalised
+        for ink more than a couple of pixels away from any of the shared drawing's ink
+        and for gaps in the middle of its strokes.  Serifs and stroke shapes can
+        change, but strokes cannot appear or vanish, so the specimen's E cannot lend
+        its middle arm to F and L.
         """
         from .train import recon_loss
         if holdout is None:
@@ -171,6 +179,25 @@ class Run:
         tr = torch.from_numpy(np.flatnonzero(train)).to(self.dev)
         ho = torch.from_numpy(np.flatnonzero(held)).to(self.dev)
         emb = self.model.glyph_emb_dec
+        import copy
+        base = copy.deepcopy(dec).eval()     # the shared decoder, as it was
+        for p in base.parameters():
+            p.requires_grad_(False)
+        unseen = torch.from_numpy(np.flatnonzero(~train)).to(self.dev)
+        rng = torch.Generator(device="cpu").manual_seed(seed)
+        tol = max(1, self.res // 32)         # how far ink may move from the shared drawing
+
+        def keep_loss():
+            pick = unseen[torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)]
+            zz = zt.expand(len(pick), -1)
+            with torch.no_grad():
+                ink = (base(zz.detach(), emb(slots[pick])) > 0).float()
+                near = F.max_pool2d(ink, 2 * tol + 1, 1, tol)           # within tol of shared ink
+                core = 1 - F.max_pool2d(1 - ink, 3, 1, 1)               # strokes minus their edges
+            lg = dec(zz, emb(slots[pick]))
+            stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") * (1 - near)
+            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * core
+            return (stray + gap).flatten(1).sum(1).mean()
 
         def err(ids):
             with torch.no_grad():
@@ -189,6 +216,8 @@ class Run:
             loss = recon_loss(lg, g[tr][:, None], 1.0).mean()
             loss = loss + anchor * sum((params[n] - init[n]).pow(2).sum() for n in names) \
                 + 0.5 * zt.pow(2).sum() / N_GLYPHS
+            if keep and len(unseen):
+                loss = loss + keep * keep_loss()
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -475,7 +504,7 @@ def cmd_finetune(a, run):
     forms = np.full(len(VARIANT_CHARS), -1, np.int8)   # the forms it is fitted in
     for k, v in run.match_forms(z, glyphs, mask & ~holdout).items():
         forms[k] = v
-    z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor)
+    z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -620,6 +649,8 @@ def main(argv=None):
     s.add_argument("--lr", type=float, default=3e-4)
     s.add_argument("--scope", choices=["style", "all"], default="all")
     s.add_argument("--anchor", type=float, default=1e-2, help="pull towards the shared decoder")
+    s.add_argument("--keep", type=float, default=1.0,
+                   help="keep glyphs the specimen lacks free of strokes the shared decoder does not draw (0: off)")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
     s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")
