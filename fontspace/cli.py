@@ -198,15 +198,18 @@ class Run:
                 # the specimen's style is free and nothing is pulled halfway (which
                 # blurs): ink may go anywhere within tol of what the shared decoder draws
                 # even faintly (= ~ _ are often drawn below 50%), and wherever it draws
-                # fairly surely there must be ink within tol (strokes may move, not vanish)
+                # surely there must be ink within tol (strokes may move, not vanish; a
+                # faint stroke, such as a foot it hedges about, is not required)
                 near_all = (F.max_pool2d(pb_all, 2 * tol + 1, 1, tol) > 0.1).float()
-                sure_all = (pb_all > 0.3).float()
+                sure_all = (pb_all > 0.5).float()
                 # but not into the narrow gaps between its strokes (apertures of e and
                 # s, small counters, the crotch of y): those are within tol of ink on
                 # both sides, so "near", yet ink there closes the letter up.  They are
-                # what a closing of the sure ink fills that the drawing leaves empty.
+                # what a closing of the sure ink fills where the drawing is faint
+                # (often blurry there rather than empty; a hedged stroke between two
+                # sure ones, drawn at 30-50%, stays allowed though not required).
                 closed = -F.max_pool2d(-F.max_pool2d(sure_all, 2 * tol + 1, 1, tol), 2 * tol + 1, 1, tol)
-                near_all = near_all * (1 - closed * (pb_all < 0.1).float())
+                near_all = near_all * (1 - closed * (pb_all < 0.3).float())
 
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
