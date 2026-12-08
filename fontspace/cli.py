@@ -143,7 +143,7 @@ class Run:
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2,
-                 keep=1.0, keep_n=16, seed=0):
+                 keep=1.0, keep_n=16, seed=0, keep_z=None):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -154,7 +154,8 @@ class Run:
         reported, to see whether what is learned transfers to unseen glyphs.
 
         keep guards the glyphs the specimen does not show.  The shared decoder draws
-        them once, at the starting z; each step keep_n of them are drawn by the
+        them once, at keep_z (the encoder's z, before any refining; default the
+        starting z); each step keep_n of them are drawn by the
         fine-tuned decoder too, and its drawing is penalised
         for ink more than a few pixels from any of the shared drawing's ink, and for
         the shared drawing's ink having none of its own within as many pixels.
@@ -183,13 +184,15 @@ class Run:
         unseen = torch.from_numpy(np.flatnonzero(~train)).to(self.dev)
         rng = torch.Generator(device="cpu").manual_seed(seed)
         tol = max(1, self.res // 20)         # how far ink may move from the shared drawing
-        # the shared decoder's drawing of each unseen glyph at the starting z, made once:
-        # finetuning moves z too, and the shared decoder at a drifted z can draw
-        # something else (a caps-only specimen's z drifting towards lowercase without
-        # ascenders), which the limits below would then enforce
+        # the shared decoder's drawing of each unseen glyph, made once, at the encoder's
+        # z: refining and finetuning fit z to the specimen alone, and a caps-only
+        # specimen's fitted z can be one where the shared decoder draws lowercase
+        # badly (h without its ascender), which the limits below would then enforce
         if keep and len(unseen):
             with torch.no_grad():
-                pb_all = torch.sigmoid(dec(zt.detach().expand(len(unseen), -1), emb(slots[unseen])))
+                zk = zt.detach() if keep_z is None else torch.tensor(
+                    np.asarray(keep_z, np.float32), device=self.dev)
+                pb_all = torch.sigmoid(dec(zk.expand(len(unseen), -1), emb(slots[unseen])))
                 # generous all-or-nothing limits, the same both ways, so that inside them
                 # the specimen's style is free and nothing is pulled halfway (which
                 # blurs): ink may go anywhere within tol of what the shared decoder draws
@@ -508,13 +511,14 @@ def cmd_finetune(a, run):
             if c in CHAR_INDEX:
                 keep[CHAR_INDEX[c]] = True
         holdout |= ~keep
-    z = run.encode(glyphs, mask & ~holdout)[0]
+    z = z_enc = run.encode(glyphs, mask & ~holdout)[0]
     if a.refine:
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
     forms = np.full(len(VARIANT_CHARS), -1, np.int8)   # the forms it is fitted in
     for k, v in run.match_forms(z, glyphs, mask & ~holdout).items():
         forms[k] = v
-    z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep)
+    z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
+                          keep_z=z_enc)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
