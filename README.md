@@ -302,6 +302,14 @@ nearest ordinary design, even with `--refine`.
 the font has, while an anchor term keeps it close to the shared model. The result is a `.pt` file that works anywhere an
 embedding does.
 
+Training on a partial specimen can change the glyphs it lacks: an E can lend its middle arm
+to F and L. `--keep` (on by default; `--keep 0` turns it off) guards against this. The shared
+decoder draws each missing glyph once, at the encoder's z, and the fine-tuned glyph may move
+or restyle its strokes but not add, drop or fill in between them. `--keep-sure` sets how
+faint a shared stroke can be and still be required. The default, 0.35, keeps letters whole
+(a 4's diagonal, a double-storey g). Try 0.5 if a plain font's lowercase grows feet or
+serifs.
+
 ```bash
 python -m fontspace finetune hp-spec.png -o hp.pt
 ```

@@ -143,7 +143,7 @@ class Run:
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2,
-                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.5):
+                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -697,11 +697,12 @@ def main(argv=None):
     s.add_argument("--anchor", type=float, default=1e-2, help="pull towards the shared decoder")
     s.add_argument("--keep", type=float, default=1.0,
                    help="keep glyphs the specimen lacks free of strokes the shared decoder does not draw (0: off)")
-    s.add_argument("--keep-sure", type=float, default=0.5,
+    s.add_argument("--keep-sure", type=float, default=0.35,
                    help="how dark, relative to the glyph's darkest ink, a stroke the shared decoder "
                         "draws must be for keep to require it in glyphs the specimen lacks: lower "
                         "holds on to faint strokes (a 4's diagonal), and to hedged ones too (a foot "
-                        "on r); higher lets both go (default 0.5)")
+                        "on r); higher lets both go.  The default keeps letters whole; try 0.5 if a "
+                        "plain font's lowercase grows feet or serifs (default 0.35)")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
     s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")
