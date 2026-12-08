@@ -200,9 +200,13 @@ class Run:
                 # blurs): ink may go anywhere within tol of what the shared decoder draws
                 # even faintly (= ~ _ are often drawn below 50%), and wherever it draws
                 # surely there must be ink within tol (strokes may move, not vanish; a
-                # faint stroke, such as a foot it hedges about, is not required)
+                # stroke much fainter than the rest, such as a foot it hedges about, is
+                # not required)
                 near_all = (F.max_pool2d(pb_all, 2 * tol + 1, 1, tol) > 0.1).float()
-                sure_all = (pb_all > 0.5).float()
+                # "surely" relative to the glyph's own darkest ink: = ~ _ and a hedged J
+                # are drawn faint all over, and their strokes are still required
+                rel = pb_all / pb_all.amax((1, 2, 3), keepdim=True).clamp(min=0.2)
+                sure_all = (rel > 0.5).float()
                 # but not into the narrow gaps between its strokes (apertures of e and
                 # s, small counters, the crotch of y): those are within tol of ink on
                 # both sides, so "near", yet ink there closes the letter up.  They are
@@ -210,7 +214,7 @@ class Run:
                 # (often blurry there rather than empty; a hedged stroke between two
                 # sure ones, drawn at 30-50%, stays allowed though not required).
                 closed = -F.max_pool2d(-F.max_pool2d(sure_all, 2 * tol + 1, 1, tol), 2 * tol + 1, 1, tol)
-                near_all = near_all * (1 - closed * (pb_all < 0.3).float())
+                near_all = near_all * (1 - closed * (rel < 0.3).float())
                 # a glyph drawn almost the same as another (Q and O, l and I) is told
                 # apart from it by ink the shared decoder may draw only faintly, such
                 # as Q's tail; that ink is required too, though other faint strokes
