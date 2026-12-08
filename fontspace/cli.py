@@ -156,10 +156,10 @@ class Run:
         keep guards the glyphs the specimen does not show.  The shared decoder draws
         them once, at the starting z; each step keep_n of them are drawn by the
         fine-tuned decoder too, and its drawing is penalised
-        for ink more than a few pixels away from any of the shared drawing's ink and
-        for gaps in the middle of its strokes.  Serifs and stroke shapes can
-        change, but strokes cannot appear or vanish, so the specimen's E cannot lend
-        its middle arm to F and L.
+        for ink more than a few pixels from any of the shared drawing's ink, and for
+        the shared drawing's ink having none of its own within as many pixels.
+        Strokes can move and change shape, but not appear or vanish: the specimen's
+        E cannot lend its middle arm to F and L, nor can an h lose its ascender.
         """
         from .train import recon_loss
         if holdout is None:
@@ -190,19 +190,23 @@ class Run:
         if keep and len(unseen):
             with torch.no_grad():
                 pb_all = torch.sigmoid(dec(zt.detach().expand(len(unseen), -1), emb(slots[unseen])))
-                # generous all-or-nothing limits, so that inside them the specimen's
-                # style is free and nothing is pulled halfway (which blurs): ink may go
-                # anywhere within tol of what the shared decoder draws even faintly
-                # (= ~ _ are often drawn below 50%), and must stay in its clear interiors
+                # generous all-or-nothing limits, the same both ways, so that inside them
+                # the specimen's style is free and nothing is pulled halfway (which
+                # blurs): ink may go anywhere within tol of what the shared decoder draws
+                # even faintly (= ~ _ are often drawn below 50%), and wherever it draws
+                # fairly surely there must be ink within tol (strokes may move, not vanish)
                 near_all = (F.max_pool2d(pb_all, 2 * tol + 1, 1, tol) > 0.1).float()
-                core_all = (-F.max_pool2d(-pb_all, 3, 1, 1) > 0.5).float()
+                sure_all = (pb_all > 0.3).float()
 
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
-            pick, near, core = unseen[k], near_all[k], core_all[k]
+            pick, near, sure = unseen[k], near_all[k], sure_all[k]
             lg = dec(zt.expand(len(pick), -1), emb(slots[pick]))
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") * (1 - near)
-            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * core
+            # the most ink within tol of each pixel (max-pooling the logits keeps the
+            # gradient on the pixel that would supply it)
+            nearby = F.max_pool2d(lg, 2 * tol + 1, 1, tol)
+            gap = F.binary_cross_entropy_with_logits(nearby, torch.ones_like(lg), reduction="none") * sure
             return (stray + gap).flatten(1).sum(1).mean()
 
         def err(ids):
