@@ -56,6 +56,28 @@ def memory_report(dev):
         return ""
 
 
+def memory_now(dev):
+    """Short memory figure for the log line, '' where unknown."""
+    try:
+        if dev.type == "mps":
+            return f" | GPU {torch.mps.driver_allocated_memory() / 1e9:.1f} GB"
+        if dev.type == "cuda":
+            return f" | GPU {torch.cuda.memory_reserved() / 1e9:.1f} GB"
+    except Exception:
+        pass
+    return ""
+
+
+def release_cache(dev):
+    """Hand cached, unused GPU memory back. MPS keeps freed blocks for reuse, and over
+    hours they fragment and pile up until the machine swaps; dropping them now and
+    then keeps memory (and speed) steady at the cost of a little reallocation."""
+    if dev.type == "mps":
+        torch.mps.empty_cache()
+    elif dev.type == "cuda":
+        torch.cuda.empty_cache()
+
+
 def sample_subsets(mask, rng, min_k=1, p_all=0.15, max_k=None):
     """mask [B, G] bool -> observed bool [B, G]; sizes log-uniform in [min_k, min(max_k, n_present)]."""
     B, G = mask.shape
@@ -246,6 +268,8 @@ def main():
     p.add_argument("--device", default=None)
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--save-every", type=int, default=2000)
+    p.add_argument("--release-every", type=int, default=100,
+                   help="release cached GPU memory every this many steps (0: never)")
     p.add_argument("--resume", action="store_true")
     a = p.parse_args()
 
@@ -350,10 +374,12 @@ def main():
         if step - first in (1, 2, 3, 5, 10, 20, 50):   # early feedback; the first step includes warm-up
             print(f"  step {step} took {time.time() - ts:.2f}s (loading data {t_data:.2f}s)"
                   f"{memory_report(dev)}", flush=True)
+        if a.release_every and step % a.release_every == 0:
+            release_cache(dev)
         if step % a.log_every == 0:
             dt = time.time() - t0
             print(f"step {step} " + " ".join(f"{k} {v / a.log_every:.2f}" for k, v in hist.items())
-                  + f" | {a.log_every / dt:.2f} it/s", flush=True)
+                  + f" | {a.log_every / dt:.2f} it/s" + memory_now(dev), flush=True)
             hist, t0 = {}, time.time()
         if step % (10 * a.log_every) == 0:
             # share of training examples each learned form won: a form near 0% is unused
@@ -369,6 +395,7 @@ def main():
             sample_sheet(model, data, dev, os.path.join(a.out, f"samples_{step:06d}.png"))
             ev = evaluate(model, data, dev, np.random.default_rng(0))
             print(f"  eval (BCE/glyph on unseen glyphs, by #observed): {ev}", flush=True)
+            release_cache(dev)
             t0 = time.time()
 
     from .attributes import compute_directions
