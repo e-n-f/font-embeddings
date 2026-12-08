@@ -19,7 +19,7 @@ from scipy import ndimage
 from .layout import BASELINE_FRAC, CHAR_INDEX, N_GLYPHS
 
 VARIANT_CHARS = "agJ"
-RULES_VERSION = 2   # bump when classify_forms changes, to recompute cached forms.npy
+RULES_VERSION = 3   # bump when classify_forms changes, to recompute cached forms.npy
 FORM_NAMES = {"a": ("double", "single"), "g": ("single", "double"), "J": ("baseline", "descending")}
 N_SLOTS = N_GLYPHS + len(VARIANT_CHARS)
 PRIMARY = np.array([CHAR_INDEX[c] for c in VARIANT_CHARS])
@@ -55,6 +55,29 @@ def _bowl(ink, base):
     """The main counter above the baseline: the largest hole whose centre is above it."""
     hs = [h for h in _holes(ink) if _rows(h).mean() < base]
     return max(hs, key=lambda h: h.sum()) if hs else None
+
+
+def _bowl_bridged(ink, base):
+    """_bowl, bridging stencil cuts (gaps of a pixel or two) if there is no closed bowl.
+    Returns (ink as used, bowl or None)."""
+    for it in (0, 1):
+        im = ink if it == 0 else ndimage.binary_closing(np.pad(ink, 3), iterations=it)[3:-3, 3:-3]
+        h = _bowl(im, base)
+        if h is not None:
+            return im, h
+    return ink, None
+
+
+def _strokes_down_middle(ink):
+    """How many separate ink runs a vertical line through the middle third of the
+    glyph crosses (upper quartile over those columns, since an arch or loop may not span them all)."""
+    cols = np.flatnonzero(ink.any(0))
+    if not len(cols):
+        return 0
+    lo, hi = cols[0], cols[-1]
+    counts = [int((np.diff(np.r_[0, ink[:, c].astype(np.int8)]) == 1).sum())
+              for c in range(lo + (hi - lo) // 3, hi - (hi - lo) // 3 + 1)]
+    return np.percentile(counts, 75)
 
 
 def _strokes_above(ink, hole):
@@ -96,11 +119,17 @@ def classify_forms(glyphs, mask):
             top = _rows(ink(c))[0]
             break
     xh = None if top is None else base - top
-    # o as the reference for how a bowl sits in this font, and how many ink runs one
-    # stroke makes (two for outline fonts, three for inline ones)
-    o_bowl = _bowl(ink("o"), base) if mask[CHAR_INDEX["o"]] else None
-    o_runs = _strokes_above(ink("o"), o_bowl) if o_bowl is not None else 1
+    # o as the reference for how a bowl sits in this font, and how many ink runs its
+    # strokes make (two per stroke in outline fonts, three in inline ones)
+    o = ink("o") if mask[CHAR_INDEX["o"]] else None
+    o_bowl = _bowl_bridged(o, base)[1] if o is not None else None
+    o_runs = _strokes_down_middle(o) if o is not None else 2
     o_bottom = _rows(o_bowl)[-1] if o_bowl is not None else base
+
+    # outline and inline fonts draw each stroke as two or three lines, which the
+    # counter-based tests below misread; there, count lines down the middle instead
+    outline = o is not None and o_runs >= 4
+    per_stroke = o_runs / 2
 
     if mask[CHAR_INDEX["a"]]:
         a = ink("a")
@@ -111,17 +140,25 @@ def classify_forms(glyphs, mask):
             # single-storey: the bowl's counter reaches well up into the x-height, and
             # only the bowl's own top lies above it (a double-storey a has the arch
             # too; in heavy weights its eye may fill in, hence both tests)
-            out[0] = int((base - _rows(h)[0]) / xh > 0.62 and _strokes_above(a, h) <= o_runs)
+            out[0] = int((base - _rows(h)[0]) / xh > 0.62 and _strokes_above(a, h) <= 1)
+            # in an outline font the largest "counter" may be a stroke's hollow: there,
+            # a line down the middle crossing the arch too means double-storey
+            if outline and _strokes_down_middle(a) / per_stroke >= 2.5:
+                out[0] = 0
     if mask[CHAR_INDEX["g"]]:
-        g = ink("g")
-        h = _bowl(g, base)
-        if xh is None or h is None or xh < 4:
+        g, h = _bowl_bridged(ink("g"), base)
+        if xh is None or xh < 4:
             out[1] = 0
         else:
             # double-storey: the upper bowl closes on itself above the baseline, higher
             # than o's counter comes down; single-storey, its right side runs on into
             # the stem (loop-tailed scripts included)
-            out[1] = int((o_bottom - _rows(h)[-1]) / xh > 0.06 and _right_gap(g, h, base, xh))
+            out[1] = int(h is not None and (o_bottom - _rows(h)[-1]) / xh > 0.06
+                         and _right_gap(g, h, base, xh))
+            # outline fonts: a line down the middle crossing the bowl's top and bottom
+            # and then the loop's top and bottom
+            if outline and _strokes_down_middle(g) / per_stroke >= 3.25:
+                out[1] = 1
     if mask[CHAR_INDEX["J"]]:
         rows = _rows(ink("J"))
         out[2] = int(len(rows) > 0 and rows[-1] > base + 0.04 * r)
