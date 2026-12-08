@@ -143,7 +143,7 @@ class Run:
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2,
-                 keep=1.0, keep_n=16, seed=0, keep_z=None):
+                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.5):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -206,7 +206,7 @@ class Run:
                 # "surely" relative to the glyph's own darkest ink: = ~ _ and a hedged J
                 # are drawn faint all over, and their strokes are still required
                 rel = pb_all / pb_all.amax((1, 2, 3), keepdim=True).clamp(min=0.2)
-                sure_all = (rel > 0.5).float()
+                sure_all = (rel > keep_sure).float()
                 # but not into the narrow gaps between its strokes (apertures of e and
                 # s, small counters, the crotch of y): those are within tol of ink on
                 # both sides, so "near", yet ink there closes the letter up.  They are
@@ -214,7 +214,7 @@ class Run:
                 # (often blurry there rather than empty; a hedged stroke between two
                 # sure ones, drawn at 30-50%, stays allowed though not required).
                 closed = -F.max_pool2d(-F.max_pool2d(sure_all, 2 * tol + 1, 1, tol), 2 * tol + 1, 1, tol)
-                near_all = near_all * (1 - closed * (rel < 0.3).float())
+                near_all = near_all * (1 - closed * (rel < min(0.3, keep_sure)).float())
                 # a glyph drawn almost the same as another (Q and O, l and I) is told
                 # apart from it by ink the shared decoder may draw only faintly, such
                 # as Q's tail; that ink is required too, though other faint strokes
@@ -550,7 +550,7 @@ def cmd_finetune(a, run):
                          **run.match_forms(z, glyphs, mask & ~holdout)}
     forms = np.asarray(run.choose_forms(z)[0], np.int8)
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
-                          keep_z=z_enc)
+                          keep_z=z_enc, keep_sure=a.keep_sure)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -697,6 +697,11 @@ def main(argv=None):
     s.add_argument("--anchor", type=float, default=1e-2, help="pull towards the shared decoder")
     s.add_argument("--keep", type=float, default=1.0,
                    help="keep glyphs the specimen lacks free of strokes the shared decoder does not draw (0: off)")
+    s.add_argument("--keep-sure", type=float, default=0.5,
+                   help="how dark, relative to the glyph's darkest ink, a stroke the shared decoder "
+                        "draws must be for keep to require it in glyphs the specimen lacks: lower "
+                        "holds on to faint strokes (a 4's diagonal), and to hedged ones too (a foot "
+                        "on r); higher lets both go (default 0.5)")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
     s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")
