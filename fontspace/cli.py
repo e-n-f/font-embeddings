@@ -153,8 +153,9 @@ class Run:
         close to the space.  Glyphs in `holdout` are not trained on: their error is
         reported, to see whether what is learned transfers to unseen glyphs.
 
-        keep guards the glyphs the specimen does not show.  Each step, keep_n of them
-        are drawn by the shared decoder too, and the fine-tuned drawing is penalised
+        keep guards the glyphs the specimen does not show.  The shared decoder draws
+        them once, at the starting z; each step keep_n of them are drawn by the
+        fine-tuned decoder too, and its drawing is penalised
         for ink more than a few pixels away from any of the shared drawing's ink and
         for gaps in the middle of its strokes.  Serifs and stroke shapes can
         change, but strokes cannot appear or vanish, so the specimen's E cannot lend
@@ -179,26 +180,27 @@ class Run:
         tr = torch.from_numpy(np.flatnonzero(train)).to(self.dev)
         ho = torch.from_numpy(np.flatnonzero(held)).to(self.dev)
         emb = self.model.glyph_emb_dec
-        import copy
-        base = copy.deepcopy(dec).eval()     # the shared decoder, as it was
-        for p in base.parameters():
-            p.requires_grad_(False)
         unseen = torch.from_numpy(np.flatnonzero(~train)).to(self.dev)
         rng = torch.Generator(device="cpu").manual_seed(seed)
         tol = max(1, self.res // 20)         # how far ink may move from the shared drawing
-
-        def keep_loss():
-            pick = unseen[torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)]
-            zz = zt.expand(len(pick), -1)
+        # the shared decoder's drawing of each unseen glyph at the starting z, made once:
+        # finetuning moves z too, and the shared decoder at a drifted z can draw
+        # something else (a caps-only specimen's z drifting towards lowercase without
+        # ascenders), which the limits below would then enforce
+        if keep and len(unseen):
             with torch.no_grad():
+                pb_all = torch.sigmoid(dec(zt.detach().expand(len(unseen), -1), emb(slots[unseen])))
                 # generous all-or-nothing limits, so that inside them the specimen's
                 # style is free and nothing is pulled halfway (which blurs): ink may go
                 # anywhere within tol of what the shared decoder draws even faintly
                 # (= ~ _ are often drawn below 50%), and must stay in its clear interiors
-                pb = torch.sigmoid(base(zz.detach(), emb(slots[pick])))
-                near = (F.max_pool2d(pb, 2 * tol + 1, 1, tol) > 0.1).float()
-                core = (-F.max_pool2d(-pb, 3, 1, 1) > 0.5).float()
-            lg = dec(zz, emb(slots[pick]))
+                near_all = (F.max_pool2d(pb_all, 2 * tol + 1, 1, tol) > 0.1).float()
+                core_all = (-F.max_pool2d(-pb_all, 3, 1, 1) > 0.5).float()
+
+        def keep_loss():
+            k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
+            pick, near, core = unseen[k], near_all[k], core_all[k]
+            lg = dec(zt.expand(len(pick), -1), emb(slots[pick]))
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") * (1 - near)
             gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * core
             return (stray + gap).flatten(1).sum(1).mean()
