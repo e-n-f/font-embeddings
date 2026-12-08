@@ -311,9 +311,9 @@ class FontData:
 
     def _forms(self, root):
         """Classify each font's a, g, J (cached in forms.npy, keyed by the mask it was made from)."""
-        from .forms import classify_forms
+        from .forms import RULES_VERSION, classify_forms
         path = os.path.join(root, "forms.npy")
-        key = hashlib.sha1(self.mask.tobytes()).hexdigest()
+        key = hashlib.sha1(self.mask.tobytes()).hexdigest() + f" v{RULES_VERSION}"
         if os.path.exists(path) and os.path.exists(path + ".key") and open(path + ".key").read() == key:
             return np.load(path)
         forms = np.array([classify_forms(np.asarray(self.glyphs[i]), self.mask[i])

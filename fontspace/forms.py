@@ -19,6 +19,7 @@ from scipy import ndimage
 from .layout import BASELINE_FRAC, CHAR_INDEX, N_GLYPHS
 
 VARIANT_CHARS = "agJ"
+RULES_VERSION = 2   # bump when classify_forms changes, to recompute cached forms.npy
 FORM_NAMES = {"a": ("double", "single"), "g": ("single", "double"), "J": ("baseline", "descending")}
 N_SLOTS = N_GLYPHS + len(VARIANT_CHARS)
 PRIMARY = np.array([CHAR_INDEX[c] for c in VARIANT_CHARS])
@@ -50,6 +51,36 @@ def _rows(ink):
     return np.flatnonzero(ink.any(1))
 
 
+def _bowl(ink, base):
+    """The main counter above the baseline: the largest hole whose centre is above it."""
+    hs = [h for h in _holes(ink) if _rows(h).mean() < base]
+    return max(hs, key=lambda h: h.sum()) if hs else None
+
+
+def _strokes_above(ink, hole):
+    """How many separate ink runs lie above the hole, in the middle third of its columns
+    (median over those columns)."""
+    cols = np.flatnonzero(hole.any(0))
+    lo, hi = cols[0], cols[-1]
+    counts = []
+    for c in range(lo + (hi - lo) // 3, hi - (hi - lo) // 3 + 1):
+        top = np.flatnonzero(hole[:, c])
+        if len(top):
+            col = ink[:top[0], c].astype(np.int8)
+            counts.append(int((np.diff(np.r_[0, col]) == 1).sum()))
+    return np.median(counts) if counts else 0
+
+
+def _right_gap(ink, hole, base, xh):
+    """True if some row between the bowl's counter and just below the baseline has no
+    ink right of the counter's centre: the bowl closes on itself (double-storey g)
+    rather than running on into a stem (single-storey)."""
+    cols = np.flatnonzero(hole.any(0))
+    right = ink[:, int(np.ceil((cols[0] + cols[-1]) / 2)):]
+    y0, y1 = _rows(hole)[-1] + 1, min(int(round(base + 0.15 * xh)), ink.shape[0] - 1)
+    return any(not right[y].any() for y in range(y0, y1 + 1))
+
+
 def classify_forms(glyphs, mask):
     """glyphs [94, r, r] (ink in [0, 1] or uint8), mask [94] -> int8 [3]:
     0 primary form, 1 alternate, -1 glyph absent."""
@@ -64,25 +95,33 @@ def classify_forms(glyphs, mask):
         if mask[CHAR_INDEX[c]] and len(_rows(ink(c))):
             top = _rows(ink(c))[0]
             break
+    xh = None if top is None else base - top
+    # o as the reference for how a bowl sits in this font, and how many ink runs one
+    # stroke makes (two for outline fonts, three for inline ones)
+    o_bowl = _bowl(ink("o"), base) if mask[CHAR_INDEX["o"]] else None
+    o_runs = _strokes_above(ink("o"), o_bowl) if o_bowl is not None else 1
+    o_bottom = _rows(o_bowl)[-1] if o_bowl is not None else base
+
     if mask[CHAR_INDEX["a"]]:
         a = ink("a")
-        hs = _holes(a)
-        if top is None or not hs or base - top < 4:
+        h = _bowl(a, base)
+        if xh is None or h is None or xh < 4:
             out[0] = 0
         else:
-            h = max(hs, key=lambda q: q.sum())
-            # single-storey: the bowl's counter reaches well up into the x-height
-            out[0] = int((base - _rows(h)[0]) / (base - top) > 0.62)
+            # single-storey: the bowl's counter reaches well up into the x-height, and
+            # only the bowl's own top lies above it (a double-storey a has the arch
+            # too; in heavy weights its eye may fill in, hence both tests)
+            out[0] = int((base - _rows(h)[0]) / xh > 0.62 and _strokes_above(a, h) <= o_runs)
     if mask[CHAR_INDEX["g"]]:
-        hs = _holes(ink("g"))
-        up = [h for h in hs if _rows(h).mean() < base]
-        down = [h for h in hs if _rows(h).mean() > base]
-        # binocular: a counter above the baseline (the bowl) and one below (the loop),
-        # with a bowl too small to be a single-storey g's (loop-tail scripts have a
-        # closed loop too, under a bowl that fills the x-height)
-        small_bowl = top is None or base - top < 4 or any(
-            np.ptp(_rows(h)) + 1 < 0.85 * (base - top) for h in up)
-        out[1] = int(bool(up) and bool(down) and small_bowl)
+        g = ink("g")
+        h = _bowl(g, base)
+        if xh is None or h is None or xh < 4:
+            out[1] = 0
+        else:
+            # double-storey: the upper bowl closes on itself above the baseline, higher
+            # than o's counter comes down; single-storey, its right side runs on into
+            # the stem (loop-tailed scripts included)
+            out[1] = int((o_bottom - _rows(h)[-1]) / xh > 0.06 and _right_gap(g, h, base, xh))
     if mask[CHAR_INDEX["J"]]:
         rows = _rows(ink("J"))
         out[2] = int(len(rows) > 0 and rows[-1] > base + 0.04 * r)
