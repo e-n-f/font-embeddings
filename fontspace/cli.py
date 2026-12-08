@@ -155,8 +155,8 @@ class Run:
 
         keep guards the glyphs the specimen does not show.  Each step, keep_n of them
         are drawn by the shared decoder too, and the fine-tuned drawing is penalised
-        for ink more than a couple of pixels away from any of the shared drawing's ink
-        and for gaps in the middle of its strokes.  Serifs and stroke shapes can
+        for ink more than a couple of pixels away from any of the shared drawing's ink,
+        for gaps in the middle of its strokes, and for more or less ink overall.  Serifs and stroke shapes can
         change, but strokes cannot appear or vanish, so the specimen's E cannot lend
         its middle arm to F and L.
         """
@@ -195,11 +195,15 @@ class Run:
                 # as ink, or the whole glyph would look like stray ink and be erased
                 pb = torch.sigmoid(base(zz.detach(), emb(slots[pick])))
                 near = (F.max_pool2d(pb, 2 * tol + 1, 1, tol) / 0.3).clamp(max=1)   # near any ink
-                held = pb.pow(2)                                    # where the shared drawing is sure
+                core = -F.max_pool2d(-pb, 3, 1, 1)      # soft erosion: stroke interiors, not edges
             lg = dec(zz, emb(slots[pick]))
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") * (1 - near)
-            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * held
-            return (stray + gap).flatten(1).sum(1).mean()
+            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * core.pow(2)
+            # and the same amount of ink overall, so strokes neither thicken nor thin out
+            mass = torch.sigmoid(lg).flatten(1).sum(1)
+            ref = pb.flatten(1).sum(1)
+            weight = 100 * ((mass - ref) / (ref + 10)).pow(2)
+            return ((stray + gap).flatten(1).sum(1) + weight).mean()
 
         def err(ids):
             with torch.no_grad():
