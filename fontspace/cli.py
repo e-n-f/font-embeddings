@@ -158,7 +158,8 @@ class Run:
         starting z); each step keep_n of them are drawn by the
         fine-tuned decoder too, and its drawing is penalised
         for ink more than a few pixels from any of the shared drawing's ink, and for
-        the shared drawing's ink having none of its own within as many pixels.
+        the shared drawing's ink having none of its own within as many pixels, and
+        for ink in the narrow gaps the shared drawing leaves between its strokes.
         Strokes can move and change shape, but not appear or vanish: the specimen's
         E cannot lend its middle arm to F and L, nor can an h lose its ascender.
         """
@@ -200,6 +201,12 @@ class Run:
                 # fairly surely there must be ink within tol (strokes may move, not vanish)
                 near_all = (F.max_pool2d(pb_all, 2 * tol + 1, 1, tol) > 0.1).float()
                 sure_all = (pb_all > 0.3).float()
+                # but not into the narrow gaps between its strokes (apertures of e and
+                # s, small counters, the crotch of y): those are within tol of ink on
+                # both sides, so "near", yet ink there closes the letter up.  They are
+                # what a closing of the sure ink fills that the drawing leaves empty.
+                closed = -F.max_pool2d(-F.max_pool2d(sure_all, 2 * tol + 1, 1, tol), 2 * tol + 1, 1, tol)
+                near_all = near_all * (1 - closed * (pb_all < 0.1).float())
 
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
