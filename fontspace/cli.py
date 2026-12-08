@@ -191,12 +191,14 @@ class Run:
             pick = unseen[torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)]
             zz = zt.expand(len(pick), -1)
             with torch.no_grad():
-                ink = (base(zz.detach(), emb(slots[pick])) > 0).float()
-                near = F.max_pool2d(ink, 2 * tol + 1, 1, tol)           # within tol of shared ink
-                core = 1 - F.max_pool2d(1 - ink, 3, 1, 1)               # strokes minus their edges
+                # soft, not thresholded: thin or faintly drawn glyphs (= ~ _) must count
+                # as ink, or the whole glyph would look like stray ink and be erased
+                pb = torch.sigmoid(base(zz.detach(), emb(slots[pick])))
+                near = (F.max_pool2d(pb, 2 * tol + 1, 1, tol) / 0.3).clamp(max=1)   # near any ink
+                held = pb.pow(2)                                    # where the shared drawing is sure
             lg = dec(zz, emb(slots[pick]))
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") * (1 - near)
-            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * core
+            gap = F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none") * held
             return (stray + gap).flatten(1).sum(1).mean()
 
         def err(ids):
