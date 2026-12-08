@@ -19,7 +19,7 @@ from scipy import ndimage
 from .layout import BASELINE_FRAC, CHAR_INDEX, N_GLYPHS
 
 VARIANT_CHARS = "agJ"
-RULES_VERSION = 3   # bump when classify_forms changes, to recompute cached forms.npy
+RULES_VERSION = 4   # bump when classify_forms changes, to recompute cached forms.npy
 FORM_NAMES = {"a": ("double", "single"), "g": ("single", "double"), "J": ("baseline", "descending")}
 N_SLOTS = N_GLYPHS + len(VARIANT_CHARS)
 PRIMARY = np.array([CHAR_INDEX[c] for c in VARIANT_CHARS])
@@ -57,11 +57,15 @@ def _bowl(ink, base):
     return max(hs, key=lambda h: h.sum()) if hs else None
 
 
-def _bowl_bridged(ink, base):
-    """_bowl, bridging stencil cuts (gaps of a pixel or two) if there is no closed bowl.
-    Returns (ink as used, bowl or None)."""
-    for it in (0, 1):
-        im = ink if it == 0 else ndimage.binary_closing(np.pad(ink, 3), iterations=it)[3:-3, 3:-3]
+def _bowl_found(grey, thr, base, bridge=True):
+    """_bowl, retrying where there is no closed bowl: first with a lower ink threshold
+    (hairlines at this resolution are only faint pixels), then, if bridge, closing
+    gaps of a pixel (stencil cuts). Returns (ink as used, bowl or None)."""
+    ink = grey > thr
+    tries = [ink, grey > thr * 0.4]
+    if bridge:
+        tries.append(ndimage.binary_closing(np.pad(ink, 3), iterations=1)[3:-3, 3:-3])
+    for im in tries:
         h = _bowl(im, base)
         if h is not None:
             return im, h
@@ -122,7 +126,7 @@ def classify_forms(glyphs, mask):
     # o as the reference for how a bowl sits in this font, and how many ink runs its
     # strokes make (two per stroke in outline fonts, three in inline ones)
     o = ink("o") if mask[CHAR_INDEX["o"]] else None
-    o_bowl = _bowl_bridged(o, base)[1] if o is not None else None
+    o_bowl = _bowl_found(glyphs[CHAR_INDEX["o"]], thr, base)[1] if o is not None else None
     o_runs = _strokes_down_middle(o) if o is not None else 2
     o_bottom = _rows(o_bowl)[-1] if o_bowl is not None else base
 
@@ -132,8 +136,7 @@ def classify_forms(glyphs, mask):
     per_stroke = o_runs / 2
 
     if mask[CHAR_INDEX["a"]]:
-        a = ink("a")
-        h = _bowl(a, base)
+        a, h = _bowl_found(glyphs[CHAR_INDEX["a"]], thr, base, bridge=False)
         if xh is None or h is None or xh < 4:
             out[0] = 0
         else:
@@ -146,7 +149,7 @@ def classify_forms(glyphs, mask):
             if outline and _strokes_down_middle(a) / per_stroke >= 2.5:
                 out[0] = 0
     if mask[CHAR_INDEX["g"]]:
-        g, h = _bowl_bridged(ink("g"), base)
+        g, h = _bowl_found(glyphs[CHAR_INDEX["g"]], thr, base)
         if xh is None or xh < 4:
             out[1] = 0
         else:
