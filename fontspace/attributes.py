@@ -115,7 +115,7 @@ def main():
     dev = pick_device(a.device)
     st = torch.load(os.path.join(a.run, "model.pt"), map_location=dev)
     model = FontVAE(**st["cfg"]).to(dev)
-    model.load_state_dict(st["model"])
+    model.load_compatible(st["model"])
     dirs = compute_directions(model, FontData(a.data), dev, out_dir=a.run)
     np.savez(os.path.join(a.run, "attributes.npz"), **dirs)
     print(f"wrote {a.run}/attributes.npz and library.npz (checkpoint step {st['step']})")

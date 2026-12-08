@@ -21,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .layout import N_GLYPHS
+from .forms import N_SLOTS
 
 
 def gn(c):
@@ -74,7 +74,7 @@ class GlyphUNet(nn.Module):
     def __init__(self, res=64, zdim=128, base=64, mults=(1, 2, 4, 4), gdim=64, cond=256):
         super().__init__()
         self.cfg = dict(res=res, zdim=zdim, base=base, mults=tuple(mults), gdim=gdim, cond=cond)
-        self.glyph_emb = nn.Embedding(N_GLYPHS, gdim)
+        self.glyph_emb = nn.Embedding(N_SLOTS, gdim)   # one per glyph form, as in the VAE
         self.null_z = nn.Parameter(torch.zeros(zdim))
         self.t_mlp = nn.Sequential(nn.Linear(128, cond), nn.SiLU(), nn.Linear(cond, cond))
         self.c_mlp = nn.Sequential(nn.Linear(zdim + gdim, cond), nn.SiLU(), nn.Linear(cond, cond))

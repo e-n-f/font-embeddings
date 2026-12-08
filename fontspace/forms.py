@@ -1,0 +1,136 @@
+"""Alternate letterforms: a, g and J each come in two structurally different forms.
+
+  a  double-storey (primary)  |  single-storey (alternate)
+  g  single-storey (primary)  |  double-storey / binocular (alternate)
+  J  sits on the baseline     |  descends below it
+
+A font uses one form or the other, never a blend, so a model that learns both
+in one slot averages them and draws ghosts.  The model therefore has a slot
+for each form: the 94 characters' own slots hold the primary forms (the more
+common ones, so earlier checkpoints keep their meaning) and three extra slots
+after them hold the alternates.  Specimens, extraction and rendering still
+speak in 94 characters; to_slots / from_slots convert at the boundary.
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy import ndimage
+
+from .layout import BASELINE_FRAC, CHAR_INDEX, N_GLYPHS
+
+VARIANT_CHARS = "agJ"
+FORM_NAMES = {"a": ("double", "single"), "g": ("single", "double"), "J": ("baseline", "descending")}
+N_SLOTS = N_GLYPHS + len(VARIANT_CHARS)
+PRIMARY = np.array([CHAR_INDEX[c] for c in VARIANT_CHARS])
+ALTERNATE = np.arange(N_GLYPHS, N_SLOTS)
+SLOT_CHAR = list(range(N_GLYPHS)) + PRIMARY.tolist()   # slot -> character index
+
+
+def slots_of(chars):
+    """All slots that can hold these characters (both forms of a, g, J)."""
+    out = []
+    for c in chars:
+        out.append(CHAR_INDEX[c])
+        if c in VARIANT_CHARS:
+            out.append(N_GLYPHS + VARIANT_CHARS.index(c))
+    return out
+
+
+def _holes(ink):
+    lab, n = ndimage.label(~ink)
+    if n == 0:
+        return []
+    border = set(np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    min_px = max(3, ink.size // 1000)
+    sizes = ndimage.sum(np.ones_like(ink), lab, range(1, n + 1))
+    return [lab == l for l in range(1, n + 1) if l not in border and sizes[l - 1] >= min_px]
+
+
+def _rows(ink):
+    return np.flatnonzero(ink.any(1))
+
+
+def classify_forms(glyphs, mask):
+    """glyphs [94, r, r] (ink in [0, 1] or uint8), mask [94] -> int8 [3]:
+    0 primary form, 1 alternate, -1 glyph absent."""
+    thr = 127 if glyphs.dtype == np.uint8 else 0.5
+    r = glyphs.shape[-1]
+    base = BASELINE_FRAC * r
+    out = np.full(len(VARIANT_CHARS), -1, np.int8)
+    ink = lambda c: glyphs[CHAR_INDEX[c]] > thr
+
+    top = None
+    for c in "xzvnou":            # x-height from a flat-topped lowercase letter if possible
+        if mask[CHAR_INDEX[c]] and len(_rows(ink(c))):
+            top = _rows(ink(c))[0]
+            break
+    if mask[CHAR_INDEX["a"]]:
+        a = ink("a")
+        hs = _holes(a)
+        if top is None or not hs or base - top < 4:
+            out[0] = 0
+        else:
+            h = max(hs, key=lambda q: q.sum())
+            # single-storey: the bowl's counter reaches well up into the x-height
+            out[0] = int((base - _rows(h)[0]) / (base - top) > 0.62)
+    if mask[CHAR_INDEX["g"]]:
+        hs = _holes(ink("g"))
+        up = [h for h in hs if _rows(h).mean() < base]
+        down = [h for h in hs if _rows(h).mean() > base]
+        # binocular: a counter above the baseline (the bowl) and one below (the loop),
+        # with a bowl too small to be a single-storey g's (loop-tail scripts have a
+        # closed loop too, under a bowl that fills the x-height)
+        small_bowl = top is None or base - top < 4 or any(
+            np.ptp(_rows(h)) + 1 < 0.85 * (base - top) for h in up)
+        out[1] = int(bool(up) and bool(down) and small_bowl)
+    if mask[CHAR_INDEX["J"]]:
+        rows = _rows(ink("J"))
+        out[2] = int(len(rows) > 0 and rows[-1] > base + 0.04 * r)
+    return out
+
+
+def to_slots(glyphs, mask, forms=None):
+    """[..., 94, r, r] glyphs and [..., 94] mask -> [..., 97] slot arrays.
+    Each a, g, J goes to the slot of its own form; forms [..., 3] as from
+    classify_forms (computed here for a single font if not given)."""
+    if forms is None:
+        forms = classify_forms(glyphs, mask)
+    forms = np.asarray(forms)
+    g = np.concatenate([glyphs, glyphs[..., PRIMARY, :, :]], axis=-3)
+    alt = forms == 1
+    m = np.concatenate([mask & True, mask[..., PRIMARY] & alt], axis=-1)
+    m[..., PRIMARY] &= ~alt
+    return g, m
+
+
+def from_slots(x, choice):
+    """[..., 97, ...] per-slot array -> [..., 94, ...], taking for a, g, J the
+    slot of the chosen form (choice: 3 ints, 0 primary / 1 alternate)."""
+    x = np.asarray(x) if not hasattr(x, "index_select") else x
+    out = x[:N_GLYPHS].clone() if hasattr(x, "clone") else x[:N_GLYPHS].copy()
+    for k, ch in enumerate(choice):
+        if ch == 1:
+            out[PRIMARY[k]] = x[ALTERNATE[k]]
+    return out
+
+
+def parse_form_overrides(specs):
+    """['a=single', 'J=descending'] -> {0: 1, 2: 1} (variant index -> form)."""
+    out = {}
+    for s in specs or []:
+        c, _, name = s.partition("=")
+        if c not in FORM_NAMES or name not in FORM_NAMES[c]:
+            choices = ", ".join(f"{k}={'|'.join(v)}" for k, v in FORM_NAMES.items())
+            raise SystemExit(f"--form {s!r}: expected one of {choices}")
+        out[VARIANT_CHARS.index(c)] = FORM_NAMES[c].index(name)
+    return out
+
+
+def describe(choice, probs=None):
+    parts = []
+    for k, c in enumerate(VARIANT_CHARS):
+        s = f"{c} {FORM_NAMES[c][choice[k]]}"
+        if probs is not None:
+            s += f" ({probs[k]:.2f})"
+        parts.append(s)
+    return ", ".join(parts)

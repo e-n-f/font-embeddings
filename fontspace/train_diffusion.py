@@ -26,7 +26,8 @@ from PIL import Image
 
 from .dataset import FontData
 from .diffusion import GlyphUNet, sample, vae_coarse
-from .layout import CHAR_INDEX, DEMO_WORD, compose_specimen
+from .forms import N_SLOTS, from_slots, slots_of
+from .layout import DEMO_WORD, compose_specimen
 from .model import FontVAE
 from .train import memory_report, pick_device, sample_subsets, sample_targets
 
@@ -34,7 +35,8 @@ from .train import memory_report, pick_device, sample_subsets, sample_targets
 def load_vae(run, dev):
     st = torch.load(os.path.join(run, "model.pt"), map_location=dev)
     vae = FontVAE(**st["cfg"]).to(dev).eval()
-    vae.load_state_dict(st["model"])
+    if vae.load_compatible(st["model"]):
+        print("warning: this VAE predates the alternate a/g/J slots; resume its training first")
     for p in vae.parameters():
         p.requires_grad_(False)
     return vae
@@ -58,20 +60,21 @@ def sample_sheet(net, vae, data, dev, path, n=4, seed=1, guidance=2.0, steps=20)
     g_np, m_np = data.batch(idx)
     g = torch.from_numpy(g_np).to(dev)
     demo = np.zeros_like(m_np)
-    for c in set(DEMO_WORD):
-        demo[:, CHAR_INDEX[c]] = True
+    demo[:, slots_of(set(DEMO_WORD))] = True
     demo &= m_np
     mu, _ = vae.encode(to_res(g, vae.cfg["res"]), torch.from_numpy(demo).to(dev))
     gen = torch.Generator(device="cpu").manual_seed(0)
     cell, sheets = 48, []
-    gids = torch.arange(len(CHAR_INDEX), device=dev)
+    gids = torch.arange(N_SLOTS, device=dev)
     for b in range(n):
         z = mu[b].expand(len(gids), -1)
         coarse = vae_coarse(vae, z, gids, data.res)
         x = sample_on(net, z, gids, coarse, steps, guidance, gen)
-        sheets += [compose_specimen(g_np[b], m_np[b], cell),
-                   compose_specimen(((coarse[:, 0] + 1) / 2).cpu().numpy(), None, cell),
-                   compose_specimen(x.cpu().numpy(), None, cell)]
+        own = np.maximum(data.forms[idx[b]], 0)
+        pick = (vae.predict_forms(mu[b]) > 0.5).long().tolist()
+        sheets += [compose_specimen(from_slots(g_np[b], own), from_slots(m_np[b], own), cell),
+                   compose_specimen(from_slots(((coarse[:, 0] + 1) / 2).cpu().numpy(), pick), None, cell),
+                   compose_specimen(from_slots(x.cpu().numpy(), pick), None, cell)]
     w, h = sheets[0].size
     out = Image.new("L", (w, (h + 8) * len(sheets)), 128)
     for i, s in enumerate(sheets):

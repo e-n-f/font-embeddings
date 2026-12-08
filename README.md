@@ -151,6 +151,20 @@ nearly flagged below a rule:
 python -m fontspace.dataset smallcaps-sheet --data data64 --out smallcaps.png
 ```
 
+Three letters come in two common forms: `a` (double- or single-storey), `g`
+(single- or double-storey) and `J` (sitting on the baseline or descending below it).
+Averaging the two forms gives a ghost of both, so each form has its own slot in the
+model (97 slots for 94 characters), and a small head predicts from `z` which form a
+font uses. The forms are classified from the glyphs the first time training loads the
+data and cached in `data64/forms.npy`. To check the classification by eye:
+
+```bash
+python -m fontspace.dataset forms-sheet --data data64 --out forms.png
+```
+
+A checkpoint from before this change is upgraded when resumed: the new slots start as
+copies of the old ones, and the optimizer restarts with a short warm-up.
+
 ```bash
 python -m fontspace.train --data data64 --out runs/base
 ```
@@ -213,6 +227,15 @@ Render the full font:
 ```bash
 python -m fontspace decode geneva_few.npz -o out.png --text "Sphinx of black quartz, judge my vow"
 ```
+
+`decode` prints which form of `a`, `g` and `J` it chose. The forms in the specimen are
+kept where it showed them; otherwise the model guesses. Override with `--form`:
+
+```bash
+python -m fontspace --form a=single --form g=double decode geneva_few.npz -o out.png
+```
+
+The form names are `a=double|single`, `g=single|double` and `J=baseline|descending`.
 
 Arithmetic:
 

@@ -15,6 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .layout import N_GLYPHS
+from .forms import N_SLOTS, PRIMARY, VARIANT_CHARS
 
 
 def gn(c):
@@ -105,12 +106,33 @@ class FontVAE(nn.Module):
     def __init__(self, res=64, zdim=128, gdim=64, base=32, n_attr=3):
         super().__init__()
         self.cfg = dict(res=res, zdim=zdim, gdim=gdim, base=base, n_attr=n_attr)
-        self.glyph_emb_enc = nn.Embedding(N_GLYPHS, gdim)
-        self.glyph_emb_dec = nn.Embedding(N_GLYPHS, gdim)
+        # one slot per glyph form: the 94 characters, then the alternate a, g, J
+        self.glyph_emb_enc = nn.Embedding(N_SLOTS, gdim)
+        self.glyph_emb_dec = nn.Embedding(N_SLOTS, gdim)
         self.enc = GlyphEncoder(res, zdim, gdim, base)
         self.dec = GlyphDecoder(res, zdim, gdim, base)
         # linear probe: encourages weight/italic/width to be linear directions in z
         self.attr_head = nn.Linear(zdim, n_attr)
+        # which form of a, g, J the font uses (logit of the alternate), from z alone
+        self.form_head = nn.Linear(zdim, len(VARIANT_CHARS))
+
+    def load_compatible(self, sd):
+        """Load a state dict, upgrading one from before the alternate-form slots:
+        the new slots start as copies of the primary forms' embeddings and the
+        form head starts untrained.  Returns True if an upgrade was needed."""
+        sd = dict(sd)
+        old = False
+        for k in ("glyph_emb_enc.weight", "glyph_emb_dec.weight"):
+            w = sd[k]
+            if w.shape[0] == N_GLYPHS:
+                sd[k] = torch.cat([w, w[torch.as_tensor(PRIMARY)]])
+                old = True
+        for k, v in self.form_head.state_dict().items():
+            if "form_head." + k not in sd:
+                sd["form_head." + k] = v
+                old = True
+        self.load_state_dict(sd)
+        return old
 
     # --- encoding -------------------------------------------------------------
     def encode_glyphs(self, imgs, gids):
@@ -154,11 +176,16 @@ class FontVAE(nn.Module):
         return self.dec(z, self.glyph_emb_dec(gids))
 
     def decode_font(self, z, chunk=256):
-        """z [zdim] -> all glyphs, ink coverage [G, r, r]."""
-        gids = torch.arange(N_GLYPHS, device=z.device)
+        """z [zdim] -> every slot, ink coverage [N_SLOTS, r, r]."""
+        gids = torch.arange(N_SLOTS, device=z.device)
         out = [torch.sigmoid(self.decode(z.expand(len(g), -1), g)) for g in gids.split(chunk)]
         return torch.cat(out)[:, 0]
 
     def decode_font_logits(self, z):
-        gids = torch.arange(N_GLYPHS, device=z.device)
-        return self.decode(z.expand(N_GLYPHS, -1), gids)[:, 0]
+        """z [zdim] -> logits for every slot [N_SLOTS, r, r]."""
+        gids = torch.arange(N_SLOTS, device=z.device)
+        return self.decode(z.expand(N_SLOTS, -1), gids)[:, 0]
+
+    def predict_forms(self, z):
+        """z [..., zdim] -> probability that the font uses the alternate a, g, J [..., 3]."""
+        return torch.sigmoid(self.form_head(z))

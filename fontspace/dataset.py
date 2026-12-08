@@ -235,6 +235,38 @@ def smallcaps_sheet(root, out, near=1.25, threshold=1.1):
     print(f"{len(flagged)} flagged, {len(near_miss)} near misses -> {out}", file=sys.stderr)
 
 
+def forms_sheet(root, out, per_row=24, rows=2, seed=0):
+    """For a, g and J: random fonts classified as each form, to check the
+    classification by eye (forms.py) before training on it."""
+    from PIL import Image, ImageDraw
+    from .forms import FORM_NAMES, VARIANT_CHARS, classify_forms
+    meta = json.load(open(os.path.join(root, "meta.json")))
+    res, styles = meta["res"], meta["styles"]
+    mask = np.load(os.path.join(root, "mask.npy"))
+    glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
+                       shape=(len(styles), N_GLYPHS, res, res))
+    forms = np.array([classify_forms(np.asarray(glyphs[i]), mask[i]) for i in range(len(styles))])
+    rng = np.random.default_rng(seed)
+    cell, label = res, 150
+    blocks = [(k, f) for k in range(len(VARIANT_CHARS)) for f in (0, 1)]
+    img = Image.new("L", (label + per_row * cell, len(blocks) * rows * cell + 8 * len(blocks)), 255)
+    d = ImageDraw.Draw(img)
+    y = 0
+    for k, f in blocks:
+        c = VARIANT_CHARS[k]
+        pool = np.flatnonzero(forms[:, k] == f)
+        pick = rng.choice(pool, min(len(pool), per_row * rows), replace=False) if len(pool) else []
+        d.text((4, y + 4), f"{c} {FORM_NAMES[c][f]}", fill=0)
+        d.text((4, y + 18), f"{len(pool)} styles", fill=0)
+        for j, i in enumerate(pick):
+            g = Image.fromarray(255 - np.asarray(glyphs[i, CHAR_INDEX[c]]))
+            img.paste(g, (label + (j % per_row) * cell, y + (j // per_row) * cell))
+        y += rows * cell + 8
+        d.line([(0, y - 4), (img.width, y - 4)], fill=160)
+    img.save(out)
+    print(f"wrote {out}", file=sys.stderr)
+
+
 class FontData:
     """Memory-mapped dataset with family-level train/val split and attribute groups."""
 
@@ -246,6 +278,7 @@ class FontData:
         self.glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
                                 shape=(n, N_GLYPHS, self.res, self.res))
         self.mask = np.load(os.path.join(root, "mask.npy"))
+        self.forms = self._forms(root)   # [n, 3] which form of a, g, J each font uses
         usable = self.mask.sum(1) >= 16   # placeholder fonts are masked out entirely
         fams = sorted({s.family for s, u in zip(self.styles, usable) if u})
         rng = np.random.default_rng(seed)
@@ -276,15 +309,38 @@ class FontData:
         self.triples = np.array(self.triples, int).reshape(-1, 3)
         self.groups = groups
 
+    def _forms(self, root):
+        """Classify each font's a, g, J (cached in forms.npy, keyed by the mask it was made from)."""
+        from .forms import classify_forms
+        path = os.path.join(root, "forms.npy")
+        key = hashlib.sha1(self.mask.tobytes()).hexdigest()
+        if os.path.exists(path) and os.path.exists(path + ".key") and open(path + ".key").read() == key:
+            return np.load(path)
+        forms = np.array([classify_forms(np.asarray(self.glyphs[i]), self.mask[i])
+                          for i in range(len(self.styles))], np.int8).reshape(-1, 3)
+        try:
+            np.save(path, forms)
+            open(path + ".key", "w").write(key)
+        except OSError:
+            pass
+        return forms
+
     def __len__(self):
         return len(self.styles)
 
-    def batch(self, idx):
-        """Returns (glyphs float32 [B, 94, r, r] in [0, 1], mask bool [B, 94])."""
+    def batch_chars(self, idx):
+        """(glyphs float32 [B, 94, r, r] in [0, 1], mask bool [B, 94]): the characters as drawn."""
         order = np.argsort(idx)
         g = np.empty((len(idx), N_GLYPHS, self.res, self.res), np.uint8)
         g[order] = self.glyphs[np.asarray(idx)[order]]
         return g.astype(np.float32) / 255.0, self.mask[idx]
+
+    def batch(self, idx):
+        """(glyphs [B, 97, r, r], mask [B, 97]) in model slot order: a, g and J go
+        to the slot of their form (see forms.py)."""
+        from .forms import to_slots
+        g, m = self.batch_chars(idx)
+        return to_slots(g, m, self.forms[idx])
 
 
 def main():
@@ -302,8 +358,13 @@ def main():
     v.add_argument("--data", required=True)
     v.add_argument("--out", default="smallcaps.png")
     v.add_argument("--near", type=float, default=1.25)
+    fs = sub.add_parser("forms-sheet", help="image of how a, g, J are classified into their two forms")
+    fs.add_argument("--data", required=True)
+    fs.add_argument("--out", default="forms.png")
     a = p.parse_args()
-    if a.cmd == "build":
+    if a.cmd == "forms-sheet":
+        forms_sheet(a.data, a.out)
+    elif a.cmd == "build":
         build(a.fonts, a.out, a.res, a.workers)
     elif a.cmd == "smallcaps-sheet":
         smallcaps_sheet(a.data, a.out, a.near)

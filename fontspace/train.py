@@ -9,13 +9,15 @@ Each step, for a batch of fonts:
   * pull the embeddings of a second, independent subset towards A's (consistency),
   * for evenly spaced weights of one family, pull the middle weight's embedding to
     the midpoint of its neighbours (makes weight a straight line in z),
-  * linearly predict weight / italic / width from the embedding (linear attributes).
+  * linearly predict weight / italic / width from the embedding (linear attributes),
+  * predict which form of a, g and J the font uses (see forms.py).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import warnings
 import os
 import time
 
@@ -24,7 +26,8 @@ import torch
 import torch.nn.functional as F
 
 from .dataset import FontData
-from .layout import N_GLYPHS, CHAR_INDEX, DEMO_WORD, compose_specimen
+from .forms import N_SLOTS, from_slots, slots_of
+from .layout import N_GLYPHS, DEMO_WORD, compose_specimen
 from .model import FontVAE
 
 
@@ -108,8 +111,7 @@ def evaluate(model, data, dev, rng, n=64):
     for k in (1, 4, 13, 94):
         obs = np.zeros_like(m_np)
         if k == 13:   # the letters of the demo word
-            for c in set(DEMO_WORD):
-                obs[:, CHAR_INDEX[c]] = True
+            obs[:, slots_of(set(DEMO_WORD))] = True
             obs &= m_np
         elif k == 94:
             obs = m_np.copy()
@@ -140,17 +142,18 @@ def sample_sheet(model, data, dev, path, n=4, seed=1):
     g_np, m_np = data.batch(idx)
     g = torch.from_numpy(g_np).to(dev)
     demo = np.zeros_like(m_np)
-    for c in set(DEMO_WORD):
-        demo[:, CHAR_INDEX[c]] = True
+    demo[:, slots_of(set(DEMO_WORD))] = True
     demo &= m_np
     mu_demo, _ = model.encode(g, torch.from_numpy(demo).to(dev))
     mu_all, _ = model.encode(g, torch.from_numpy(m_np).to(dev))
     cell = 48
     sheets = []
     for b in range(n):
-        sheets.append(compose_specimen(g_np[b], m_np[b], cell))
-        sheets.append(compose_specimen(model.decode_font(mu_demo[b]).cpu().numpy(), None, cell))
-        sheets.append(compose_specimen(model.decode_font(mu_all[b]).cpu().numpy(), None, cell))
+        own = np.maximum(data.forms[idx[b]], 0)
+        sheets.append(compose_specimen(from_slots(g_np[b], own), from_slots(m_np[b], own), cell))
+        for mu in (mu_demo[b], mu_all[b]):
+            pick = (model.predict_forms(mu) > 0.5).long().tolist()
+            sheets.append(compose_specimen(from_slots(model.decode_font(mu).cpu().numpy(), pick), None, cell))
     from PIL import Image
     w, h = sheets[0].size
     out = Image.new("L", (w, (h + 8) * len(sheets)), 128)
@@ -176,6 +179,7 @@ def main():
     p.add_argument("--cons-w", type=float, default=1.0, help="subset-consistency weight")
     p.add_argument("--lin-w", type=float, default=20.0, help="weight-linearity weight")
     p.add_argument("--attr-w", type=float, default=20.0, help="linear attribute probe weight")
+    p.add_argument("--form-w", type=float, default=5.0, help="a/g/J form prediction weight")
     p.add_argument("--lin-batch", type=int, default=4)
     p.add_argument("--device", default=None)
     p.add_argument("--log-every", type=int, default=100)
@@ -196,19 +200,29 @@ def main():
     ck = os.path.join(a.out, "model.pt")
     if a.resume and os.path.exists(ck):
         st = torch.load(ck, map_location=dev)
-        model.load_state_dict(st["model"])
+        upgraded = model.load_compatible(st["model"])
         step = st["step"]
-        if "opt" in st:
+        if "opt" in st and not upgraded:
             opt.load_state_dict(st["opt"])
             sched.load_state_dict(st["sched"])
-        else:   # a slimmed checkpoint: fresh optimiser, schedule picked up at step
-            sched.last_epoch = step
-            sched.step()
-        print(f"resumed at step {step}")
+        else:
+            # fresh optimiser (slimmed checkpoint, or new parameters): pick the schedule
+            # up at this step, with a short warm-up so Adam's first steps stay small
+            start = step
+            sched = torch.optim.lr_scheduler.LambdaLR(
+                opt, lambda s: min(1.0, (s - start + 1) / 300) *
+                (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(s, a.steps) / a.steps))),
+                last_epoch=-1)
+            sched.last_epoch = step - 1
+            with warnings.catch_warnings():   # stepping before opt.step() is intended here
+                warnings.simplefilter("ignore")
+                sched.step()
+        print(f"resumed at step {step}" + (" (added alternate-form slots for a, g, J)" if upgraded else ""))
     json.dump(vars(a), open(os.path.join(a.out, "args.json"), "w"), indent=1)
 
     rng = np.random.default_rng(step)
     attr_t = torch.from_numpy(data.attr).to(dev)
+    forms_t = torch.from_numpy(data.forms.astype(np.float32)).to(dev)
     t0, hist = time.time(), {}
     model.train()
     while step < a.steps:
@@ -237,12 +251,17 @@ def main():
         attr = (F.mse_loss(model.attr_head(mu), attr_t[idx_t]) +
                 F.mse_loss(model.attr_head(mu2), attr_t[idx_t]))
 
+        ft = forms_t[idx_t]
+        known = ft >= 0
+        form = sum(F.binary_cross_entropy_with_logits(model.form_head(m)[known], ft[known])
+                   for m in (mu, mu2)) if known.any() else torch.zeros((), device=dev)
+
         lin = torch.zeros((), device=dev)
         if len(data.triples) and a.lin_w:
             tri = data.triples[rng.choice(len(data.triples), a.lin_batch)]
             flat = tri.reshape(-1)
             tg_np, tm_np = data.batch(flat)
-            common = tm_np.reshape(-1, 3, N_GLYPHS).all(1)
+            common = tm_np.reshape(-1, 3, N_SLOTS).all(1)
             sub = np.zeros_like(common)
             for b in range(len(tri)):
                 pr = np.flatnonzero(common[b])
@@ -252,7 +271,7 @@ def main():
             tmu = tmu.view(-1, 3, tmu.shape[1])
             lin = (tmu[:, 1] - 0.5 * (tmu[:, 0] + tmu[:, 2])).pow(2).sum(1).mean()
 
-        loss = rec + beta * kl + a.cons_w * cons + a.lin_w * lin + a.attr_w * attr
+        loss = rec + beta * kl + a.cons_w * cons + a.lin_w * lin + a.attr_w * attr + a.form_w * form
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -260,7 +279,7 @@ def main():
         sched.step()
         step += 1
 
-        for k, v in dict(rec=rec_img.mean(), kl=kl, cons=cons, lin=lin, attr=attr).items():
+        for k, v in dict(rec=rec_img.mean(), kl=kl, cons=cons, lin=lin, attr=attr, form=form).items():
             hist[k] = hist.get(k, 0.0) + float(v.detach())
         if step in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
             print(f"  step {step} took {time.time() - ts:.2f}s (loading data {t_data:.2f}s)"
