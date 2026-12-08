@@ -16,9 +16,11 @@ training-set style, a canonical specimen .png (encoded on the fly), or a fine-tu
 font .pt (its own decoder is then used for all decoding in that command).
 Model files come from --run (default: $FONTSPACE_RUN or runs/base).
 
-a, g and J each have two forms (double/single-storey a and g, baseline/descending J).
+Some characters have several forms: a, g and J two each (double/single-storey a and
+g, baseline/descending J), and Q, 1 and $ forms the model found itself (numbered).
 A font is drawn with the forms its specimen shows; otherwise the model predicts them.
-Override with  --form a=single --form g=double --form J=descending  on any command.
+Override with  --form a=single --form g=double --form J=descending --form Q=2  on any
+command.
 """
 from __future__ import annotations
 
@@ -31,8 +33,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from .forms import (N_SLOTS, PRIMARY, VARIANT_CHARS, classify_forms, describe, from_slots,
-                    parse_form_overrides, to_slots)
+from .forms import VARIANT_CHARS, VARIANT_OF_CHAR, char_slots, describe, parse_form_overrides
 from .layout import CHAR_INDEX, N_GLYPHS, SPECIMEN_CELL, compose_specimen, slice_specimen
 from .model import FontVAE
 
@@ -46,7 +47,7 @@ class Run:
         st = torch.load(os.path.join(path, "model.pt"), map_location=self.dev)
         self.model = FontVAE(**st["cfg"]).to(self.dev).eval()
         if self.model.load_compatible(st["model"]):
-            print("note: this model predates the alternate a/g/J forms; it draws only the usual ones",
+            print("note: this model predates the current form slots; it draws only the usual forms",
                   file=sys.stderr)
             self.forms_trained = False
         else:
@@ -73,29 +74,43 @@ class Run:
         net.load_state_dict(st["ema"])
         self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed)
 
-    @staticmethod
-    def slots(glyphs, mask, holdout=None):
-        """Characters [94, ...] -> model slots [97, ...] (slot arrays pass through)."""
-        if len(mask) == N_SLOTS:
-            return glyphs, mask, holdout
-        g, m = to_slots(glyphs, mask)
-        if holdout is not None:
-            holdout = np.concatenate([holdout, holdout[PRIMARY]])
-        return g, m, holdout
-
     def choose_forms(self, z):
-        """Which form of a, g, J to draw for z: --form > the font's own specimen > model's guess."""
+        """Which form of each variable character to draw for z:
+        --form > the font's own specimen > the model's guess.  Returns (forms, probs)."""
         with torch.no_grad():
             zt = torch.as_tensor(np.asarray(z, np.float32), device=self.dev)
-            probs = self.model.predict_forms(zt).cpu().numpy()
-        pick = [int(p > 0.5) if self.forms_trained else 0 for p in probs]
+            probs = [p.cpu().numpy() for p in self.model.predict_forms(zt)]
+        pick = [int(p.argmax()) if self.forms_trained else 0 for p in probs]
         for k, v in {**self.form_override, **self.cli_forms}.items():
             pick[k] = v
         return pick, probs
 
     @torch.no_grad()
+    def match_forms(self, z, glyphs, mask):
+        """{variant index: form} for the variable characters a specimen shows: the
+        form whose slot, drawn from z, comes closest to the glyph."""
+        if not self.forms_trained:
+            return {}
+        chars = np.flatnonzero(mask & (VARIANT_OF_CHAR >= 0))
+        if not len(chars):
+            return {}
+        zt = torch.as_tensor(np.asarray(z, np.float32), device=self.dev)
+        ct = torch.from_numpy(chars).to(self.dev)
+        tgt = torch.from_numpy(glyphs[chars]).float().to(self.dev)[:, None]
+        L, _ = self.model.form_losses(zt.expand(len(chars), -1), ct, tgt, lambda lg, t:
+                                      F.binary_cross_entropy_with_logits(lg, t, reduction="none").flatten(1).sum(1))
+        return {int(VARIANT_OF_CHAR[c]): int(k) for c, k in zip(chars, L.argmin(1).tolist())}
+
+    def slots_for(self, z, glyphs, mask):
+        """The slot drawing each of the 94 characters when fitting z to these glyphs:
+        the specimen's own forms where it shows them, else the chosen ones."""
+        pick = self.choose_forms(z)[0]
+        for k, v in self.match_forms(z, glyphs, mask).items():
+            pick[k] = v
+        return char_slots(pick)
+
+    @torch.no_grad()
     def encode(self, glyphs, mask):
-        glyphs, mask, _ = self.slots(glyphs, mask)
         g = torch.from_numpy(glyphs).float().to(self.dev)[None]
         m = torch.from_numpy(mask).to(self.dev)[None]
         mu, lv = self.model.encode(g, m)
@@ -108,8 +123,7 @@ class Run:
         hundred gradient steps on z alone fit them much more closely while keeping
         z an ordinary point of the space (a Gaussian prior term keeps it in range).
         """
-        glyphs, mask, _ = self.slots(glyphs, mask)
-        gids = torch.from_numpy(np.flatnonzero(mask)).to(self.dev)
+        gids = torch.from_numpy(self.slots_for(z, glyphs, mask)[mask]).to(self.dev)
         target = torch.from_numpy(glyphs[mask]).float().to(self.dev)[:, None]
         zt = torch.tensor(np.asarray(z, np.float32), device=self.dev, requires_grad=True)
         opt = torch.optim.Adam([zt], lr=lr)
@@ -139,7 +153,9 @@ class Run:
         reported, to see whether what is learned transfers to unseen glyphs.
         """
         from .train import recon_loss
-        glyphs, mask, holdout = self.slots(glyphs, mask, holdout)
+        if holdout is None:
+            holdout = np.zeros_like(mask)
+        slots = torch.from_numpy(self.slots_for(z, glyphs, mask & ~holdout)).to(self.dev)
         dec = self.model.dec
         names = [n for n, _ in dec.named_parameters()
                  if scope == "all" or any(k in "." + n for k in self.STYLE_PARAMS)]
@@ -150,8 +166,7 @@ class Run:
         zt = torch.tensor(np.asarray(z, np.float32), device=self.dev, requires_grad=True)
         opt = torch.optim.Adam([{"params": [params[n] for n in names], "lr": lr},
                                 {"params": [zt], "lr": lr * 10}])
-        train = mask & ~(holdout if holdout is not None else np.zeros_like(mask))
-        held = mask & (holdout if holdout is not None else np.zeros_like(mask))
+        train, held = mask & ~holdout, mask & holdout
         g = torch.from_numpy(glyphs).float().to(self.dev)
         tr = torch.from_numpy(np.flatnonzero(train)).to(self.dev)
         ho = torch.from_numpy(np.flatnonzero(held)).to(self.dev)
@@ -159,7 +174,7 @@ class Run:
 
         def err(ids):
             with torch.no_grad():
-                lg = dec(zt.detach().expand(len(ids), -1), emb(ids))
+                lg = dec(zt.detach().expand(len(ids), -1), emb(slots[ids]))
                 return F.binary_cross_entropy_with_logits(lg[:, 0], g[ids], reduction="none").flatten(1).sum(1).mean().item()
 
         def report(i):
@@ -170,7 +185,7 @@ class Run:
 
         report(0)
         for i in range(1, steps + 1):
-            lg = dec(zt.expand(len(tr), -1), emb(tr))
+            lg = dec(zt.expand(len(tr), -1), emb(slots[tr]))
             loss = recon_loss(lg, g[tr][:, None], 1.0).mean()
             loss = loss + anchor * sum((params[n] - init[n]).pow(2).sum() for n in names) \
                 + 0.5 * zt.pow(2).sum() / N_GLYPHS
@@ -194,12 +209,12 @@ class Run:
 
         Logits are upsampled before the sigmoid, which gives clean edges at a
         higher resolution than the model's own; sharpen > 1 makes edges harder.
-        forms: which form of a, g, J (default: choose_forms).
+        forms: which form of each variable character (default: choose_forms).
         """
         zt = torch.from_numpy(np.asarray(z, np.float32)).to(self.dev)
         if forms is None:
             forms = self.choose_forms(z)[0]
-        gids = torch.from_numpy(from_slots(np.arange(N_SLOTS), forms)).to(self.dev)
+        gids = torch.from_numpy(char_slots(forms)).to(self.dev)
         if self.diff:
             return self._decode_diffusion(zt, gids, cell, sharpen)
         logits = self.model.decode(zt.expand(len(gids), -1), gids)
@@ -263,15 +278,16 @@ def load_embedding(run, spec, chars=None, refine=0):
         mask &= keep
     if not mask.any():
         sys.exit(f"{spec}: no usable glyphs")
-    run.form_override = observed_forms(classify_forms(glyphs, mask))
     z = run.encode(glyphs, mask)[0]
     if refine:
         z = run.refine(z, glyphs, mask, steps=refine)
+    run.form_override = run.match_forms(z, glyphs, mask)
     return z
 
 
 def observed_forms(forms):
-    """classify_forms output -> {variant index: form} for the glyphs a specimen has."""
+    """Stored forms (one per variable character, -1 where the specimen had none)
+    -> {variant index: form}."""
     return {k: int(v) for k, v in enumerate(np.asarray(forms).ravel()) if v >= 0}
 
 
@@ -457,7 +473,9 @@ def cmd_finetune(a, run):
     if a.refine:
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor)
-    forms = classify_forms(glyphs, mask & ~holdout)
+    forms = np.full(len(VARIANT_CHARS), -1, np.int8)
+    for k, v in run.match_forms(z, glyphs, mask & ~holdout).items():
+        forms[k] = v
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -467,7 +485,7 @@ def cmd_decode(a, run):
     z = load_embedding(run, a.embedding)
     pick, probs = run.choose_forms(z)
     if run.forms_trained:
-        print(f"forms: {describe(pick, probs)}  (model's probability of the alternate form)", file=sys.stderr)
+        print(f"forms: {describe(pick, probs)}  (model's probability of each form drawn)", file=sys.stderr)
     glyphs = run.decode(z, a.cell, a.sharpen, forms=pick)
     img = compose_specimen(glyphs, None, a.cell)
     if a.text:
@@ -553,7 +571,7 @@ def main(argv=None):
     p.add_argument("--run", default=os.environ.get("FONTSPACE_RUN", "runs/base"))
     p.add_argument("--device", default=None)
     p.add_argument("--form", action="append", default=[], metavar="CHAR=FORM",
-                   help="force a form: a=double|single, g=single|double, J=baseline|descending")
+                   help="force a form: a=double|single, g=single|double, J=baseline|descending, Q=1|2|3, 1=1|2, $=1|2")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("specimen", help="render a canonical specimen of a font file")

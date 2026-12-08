@@ -10,7 +10,9 @@ Each step, for a batch of fonts:
   * for evenly spaced weights of one family, pull the middle weight's embedding to
     the midpoint of its neighbours (makes weight a straight line in z),
   * linearly predict weight / italic / width from the embedding (linear attributes),
-  * predict which form of a, g and J the font uses (see forms.py).
+  * draw each target of a variable character (a, g, J, Q, 1, $) in every one of its
+    forms and train the right one: the rule's label for a, g and J, else whichever
+    comes closest (see forms.py); and predict from z which form the font uses.
 """
 from __future__ import annotations
 
@@ -26,8 +28,9 @@ import torch
 import torch.nn.functional as F
 
 from .dataset import FontData
-from .forms import N_SLOTS, from_slots, slots_of
-from .layout import N_GLYPHS, DEMO_WORD, compose_specimen
+from .forms import (CHAR_SLOTS, VARIANT_CHARS, VARIANT_OF_CHAR, form_groups, from_slots,
+                    pick_forms)
+from .layout import CHAR_INDEX, N_GLYPHS, DEMO_WORD, compose_specimen
 from .model import FontVAE
 
 
@@ -95,6 +98,61 @@ def recon_loss(logits, target, grad_w):
     return bce
 
 
+def demo_chars():
+    return sorted({CHAR_INDEX[c] for c in DEMO_WORD})
+
+
+def chosen_forms(model, mu):
+    """[B, zdim] -> [B, len(VARIANT_CHARS)]: the most likely form of each variable character."""
+    return np.stack([p.argmax(-1).cpu().numpy() for p in model.predict_forms(mu)], 1)
+
+
+def target_slots(gi, fi, choice):
+    """The slot that draws character gi of font fi, with forms choice [B, V]."""
+    var = VARIANT_OF_CHAR[gi]
+    slots = np.array(gi)
+    v = var >= 0
+    slots[v] = CHAR_SLOTS[gi[v], choice[fi[v], var[v]]]
+    return slots
+
+
+def variant_recon(model, z, fi_t, gi_t, targets, labels_b, grad_w, share):
+    """Reconstruction of targets glyphs gi_t of fonts fi_t from z [T, zdim].
+
+    A variable character is drawn in each of its forms. The rule's label (for a, g,
+    J) or else the closest form is trained; for learned characters the other forms
+    get `share` of the loss, so that no form goes unused.
+    Returns (per-target loss [T], variant index [T] (-1: none), label [T], chosen form [T])."""
+    L, _ = model.form_losses(z, gi_t, targets, lambda lg, t: recon_loss(lg, t, grad_w))
+    var = torch.as_tensor(VARIANT_OF_CHAR, device=z.device)[gi_t]
+    lab = torch.where(var >= 0, labels_b[fi_t, var.clamp_min(0)], torch.full_like(var, -1))
+    choice = pick_forms(L, lab)
+    best = L.gather(1, choice[:, None])[:, 0]
+    present = L < 1e8
+    others = torch.where(present, L, torch.zeros_like(L)).sum(1) - best
+    learned = ((var >= 0) & (lab < 0)).float()
+    loss = best + share * learned * others / (present.sum(1) - 1).clamp_min(1)
+    return loss, best, var, lab, choice
+
+
+def form_loss(model, mus, labels_b, fi_t, var, lab, choice):
+    """Cross-entropy of the form head: against the rule's labels for every font of the
+    batch (from each embedding in mus), and against the forms chosen in training for
+    the targets of learned characters (from the first)."""
+    groups = [form_groups(model.form_head(m)) for m in mus]
+    terms = []
+    for v in range(len(VARIANT_CHARS)):
+        known = labels_b[:, v] >= 0
+        if known.any():
+            terms += [F.cross_entropy(g[v][known], labels_b[known, v]) for g in groups]
+        t = (var == v) & (lab < 0)
+        if t.any():
+            terms.append(F.cross_entropy(groups[0][v][fi_t[t]], choice[t]))
+    if not terms:
+        return torch.zeros((), device=mus[0].device)
+    return 2 * sum(terms) / len(terms)
+
+
 def kl_normal(mu, logvar):
     return 0.5 * (mu.pow(2) + logvar.exp() - logvar - 1).sum(1)
 
@@ -111,7 +169,7 @@ def evaluate(model, data, dev, rng, n=64):
     for k in (1, 4, 13, 94):
         obs = np.zeros_like(m_np)
         if k == 13:   # the letters of the demo word
-            obs[:, slots_of(set(DEMO_WORD))] = True
+            obs[:, demo_chars()] = True
             obs &= m_np
         elif k == 94:
             obs = m_np.copy()
@@ -121,11 +179,13 @@ def evaluate(model, data, dev, rng, n=64):
         mu, _ = model.encode(g, torch.from_numpy(obs).to(dev))
         tgt = m_np & ~obs if k < 94 else m_np
         fi, gi = np.nonzero(tgt)
+        sl = target_slots(gi, fi, chosen_forms(model, mu))   # each font in its predicted forms
         fi_t, gi_t = torch.from_numpy(fi).to(dev), torch.from_numpy(gi).to(dev)
+        sl_t = torch.from_numpy(sl).to(dev)
         tot = 0.0
         for c in range(0, len(fi_t), 512):
-            f, gg = fi_t[c:c + 512], gi_t[c:c + 512]
-            l = F.binary_cross_entropy_with_logits(model.decode(mu[f], gg)[:, 0], g[f, gg], reduction="none")
+            f, gg, ss = fi_t[c:c + 512], gi_t[c:c + 512], sl_t[c:c + 512]
+            l = F.binary_cross_entropy_with_logits(model.decode(mu[f], ss)[:, 0], g[f, gg], reduction="none")
             tot += l.flatten(1).sum(1).sum().item()
         res[f"k{k}"] = tot / len(fi_t)
     model.train()
@@ -142,17 +202,16 @@ def sample_sheet(model, data, dev, path, n=4, seed=1):
     g_np, m_np = data.batch(idx)
     g = torch.from_numpy(g_np).to(dev)
     demo = np.zeros_like(m_np)
-    demo[:, slots_of(set(DEMO_WORD))] = True
+    demo[:, demo_chars()] = True
     demo &= m_np
     mu_demo, _ = model.encode(g, torch.from_numpy(demo).to(dev))
     mu_all, _ = model.encode(g, torch.from_numpy(m_np).to(dev))
     cell = 48
     sheets = []
     for b in range(n):
-        own = np.maximum(data.forms[idx[b]], 0)
-        sheets.append(compose_specimen(from_slots(g_np[b], own), from_slots(m_np[b], own), cell))
+        sheets.append(compose_specimen(g_np[b], m_np[b], cell))
         for mu in (mu_demo[b], mu_all[b]):
-            pick = (model.predict_forms(mu) > 0.5).long().tolist()
+            pick = chosen_forms(model, mu[None])[0]
             sheets.append(compose_specimen(from_slots(model.decode_font(mu).cpu().numpy(), pick), None, cell))
     from PIL import Image
     w, h = sheets[0].size
@@ -179,7 +238,9 @@ def main():
     p.add_argument("--cons-w", type=float, default=1.0, help="subset-consistency weight")
     p.add_argument("--lin-w", type=float, default=20.0, help="weight-linearity weight")
     p.add_argument("--attr-w", type=float, default=20.0, help="linear attribute probe weight")
-    p.add_argument("--form-w", type=float, default=5.0, help="a/g/J form prediction weight")
+    p.add_argument("--form-w", type=float, default=5.0, help="form prediction weight")
+    p.add_argument("--share", type=float, default=0.05,
+                   help="share of the loss for a learned character's forms that did not win")
     p.add_argument("--lin-batch", type=int, default=4)
     p.add_argument("--device", default=None)
     p.add_argument("--log-every", type=int, default=100)
@@ -217,12 +278,12 @@ def main():
             with warnings.catch_warnings():   # stepping before opt.step() is intended here
                 warnings.simplefilter("ignore")
                 sched.step()
-        print(f"resumed at step {step}" + (" (added alternate-form slots for a, g, J)" if upgraded else ""))
+        print(f"resumed at step {step}" + (" (added form slots for " + VARIANT_CHARS + ")" if upgraded else ""))
     json.dump(vars(a), open(os.path.join(a.out, "args.json"), "w"), indent=1)
 
     rng = np.random.default_rng(step)
     attr_t = torch.from_numpy(data.attr).to(dev)
-    forms_t = torch.from_numpy(data.forms.astype(np.float32)).to(dev)
+    labels_t = torch.from_numpy(data.form_labels).to(dev)
     t0, hist = time.time(), {}
     model.train()
     while step < a.steps:
@@ -238,8 +299,9 @@ def main():
         mu, lv = model.encode(g, torch.from_numpy(obs).to(dev))
         z = mu + torch.randn_like(mu) * (0.5 * lv).exp()
         fi_t, gi_t = torch.from_numpy(fi).to(dev), torch.from_numpy(gi).to(dev)
-        logits = model.decode(z[fi_t], gi_t)
-        rec_img = recon_loss(logits, g[fi_t, gi_t].unsqueeze(1), a.grad_w)
+        labels_b = labels_t[torch.from_numpy(idx).to(dev)]
+        rec_img, rec_best, var, lab, choice = variant_recon(
+            model, z[fi_t], fi_t, gi_t, g[fi_t, gi_t].unsqueeze(1), labels_b, a.grad_w, a.share)
         # average per font, scaled to a whole font (94 glyphs) so it balances the KL
         rec = rec_img.mean() * N_GLYPHS
         kl = kl_normal(mu, lv).mean()
@@ -251,17 +313,14 @@ def main():
         attr = (F.mse_loss(model.attr_head(mu), attr_t[idx_t]) +
                 F.mse_loss(model.attr_head(mu2), attr_t[idx_t]))
 
-        ft = forms_t[idx_t]
-        known = ft >= 0
-        form = sum(F.binary_cross_entropy_with_logits(model.form_head(m)[known], ft[known])
-                   for m in (mu, mu2)) if known.any() else torch.zeros((), device=dev)
+        form = form_loss(model, (mu, mu2), labels_b, fi_t, var, lab, choice)
 
         lin = torch.zeros((), device=dev)
         if len(data.triples) and a.lin_w:
             tri = data.triples[rng.choice(len(data.triples), a.lin_batch)]
             flat = tri.reshape(-1)
             tg_np, tm_np = data.batch(flat)
-            common = tm_np.reshape(-1, 3, N_SLOTS).all(1)
+            common = tm_np.reshape(-1, 3, N_GLYPHS).all(1)
             sub = np.zeros_like(common)
             for b in range(len(tri)):
                 pr = np.flatnonzero(common[b])
@@ -279,7 +338,7 @@ def main():
         sched.step()
         step += 1
 
-        for k, v in dict(rec=rec_img.mean(), kl=kl, cons=cons, lin=lin, attr=attr, form=form).items():
+        for k, v in dict(rec=rec_best.mean(), kl=kl, cons=cons, lin=lin, attr=attr, form=form).items():
             hist[k] = hist.get(k, 0.0) + float(v.detach())
         if step in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
             print(f"  step {step} took {time.time() - ts:.2f}s (loading data {t_data:.2f}s)"

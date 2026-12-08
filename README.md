@@ -151,19 +151,29 @@ nearly flagged below a rule:
 python -m fontspace.dataset smallcaps-sheet --data data64 --out smallcaps.png
 ```
 
-Three letters come in two common forms: `a` (double- or single-storey), `g`
-(single- or double-storey) and `J` (sitting on the baseline or descending below it).
-Averaging the two forms gives a ghost of both, so each form has its own slot in the
-model (97 slots for 94 characters), and a small head predicts from `z` which form a
-font uses. The forms are classified from the glyphs the first time training loads the
-data and cached in `data64/forms.npy`. To check the classification by eye:
+Some letters come in structurally different forms, and averaging them gives a ghost
+of each (a `g` with a faint second storey, a `Q` with a smear where its tail might go).
+So the decoder has a slot for each form (101 slots for 94 characters), and a small
+head predicts from `z` which form a font uses:
+
+- `a` (double- or single-storey), `g` (single- or double-storey) and `J` (on the
+  baseline or descending) are labelled by rule. The labels are computed the first time
+  training loads the data and cached in `data64/forms.npy`.
+- `Q` (three forms), `1` and `$` (two each) are learned. Training draws the glyph in
+  every form and trains only the closest, so that each slot can specialise in one kind
+  of design (for Q, perhaps tails that cross the bowl and tails that hang below it). The forms
+  that lose get a small share of the loss (`--share`, default 0.05), so none goes
+  unused.
+
+To check the a/g/J labels by eye:
 
 ```bash
 python -m fontspace.dataset forms-sheet --data data64 --out forms.png
 ```
 
-A checkpoint from before this change is upgraded when resumed: the new slots start as
-copies of the old ones, and the optimizer restarts with a short warm-up.
+A checkpoint from before this change is upgraded when resumed: each new slot starts
+as a slightly perturbed copy of its letter's usual slot, and the optimizer restarts
+with a short warm-up. The diffusion renderer must be trained again after that.
 
 ```bash
 python -m fontspace.train --data data64 --out runs/base
@@ -228,14 +238,17 @@ Render the full font:
 python -m fontspace decode geneva_few.npz -o out.png --text "Sphinx of black quartz, judge my vow"
 ```
 
-`decode` prints which form of `a`, `g` and `J` it chose. The forms in the specimen are
-kept where it showed them; otherwise the model guesses. Override with `--form`:
+`decode` prints which form of each variable letter it chose. Where the specimen showed
+the letter, its own form is kept: the one whose slot comes closest to the glyph.
+Otherwise the model guesses. Override with `--form`:
 
 ```bash
 python -m fontspace --form a=single --form g=double decode geneva_few.npz -o out.png
 ```
 
-The form names are `a=double|single`, `g=single|double` and `J=baseline|descending`.
+The form names are `a=double|single`, `g=single|double`, `J=baseline|descending`,
+`Q=1|2|3`, `1=1|2` and `$=1|2`. The learned forms are numbered in no particular order;
+try each to see what it is.
 
 Arithmetic:
 

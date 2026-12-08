@@ -49,7 +49,7 @@ def main():
 
     rows = []
     for k, i in enumerate(pool):
-        g, m = data.batch_chars(np.array([i]))
+        g, m = data.batch(np.array([i]))
         g, m = g[0], m[0]
         st = data.styles[i]
         if not m[LOWER].all() or not m[UPPER].all() or is_small_caps_name(st.family):

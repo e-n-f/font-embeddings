@@ -26,17 +26,17 @@ from PIL import Image
 
 from .dataset import FontData
 from .diffusion import GlyphUNet, sample, vae_coarse
-from .forms import N_SLOTS, from_slots, slots_of
-from .layout import DEMO_WORD, compose_specimen
+from .forms import N_SLOTS, from_slots, pick_forms, VARIANT_OF_CHAR
+from .layout import compose_specimen
 from .model import FontVAE
-from .train import memory_report, pick_device, sample_subsets, sample_targets
+from .train import chosen_forms, demo_chars, memory_report, pick_device, sample_subsets, sample_targets
 
 
 def load_vae(run, dev):
     st = torch.load(os.path.join(run, "model.pt"), map_location=dev)
     vae = FontVAE(**st["cfg"]).to(dev).eval()
     if vae.load_compatible(st["model"]):
-        print("warning: this VAE predates the alternate a/g/J slots; resume its training first")
+        print("warning: this VAE predates the current form slots; resume its training first")
     for p in vae.parameters():
         p.requires_grad_(False)
     return vae
@@ -60,7 +60,7 @@ def sample_sheet(net, vae, data, dev, path, n=4, seed=1, guidance=2.0, steps=20)
     g_np, m_np = data.batch(idx)
     g = torch.from_numpy(g_np).to(dev)
     demo = np.zeros_like(m_np)
-    demo[:, slots_of(set(DEMO_WORD))] = True
+    demo[:, demo_chars()] = True
     demo &= m_np
     mu, _ = vae.encode(to_res(g, vae.cfg["res"]), torch.from_numpy(demo).to(dev))
     gen = torch.Generator(device="cpu").manual_seed(0)
@@ -70,9 +70,8 @@ def sample_sheet(net, vae, data, dev, path, n=4, seed=1, guidance=2.0, steps=20)
         z = mu[b].expand(len(gids), -1)
         coarse = vae_coarse(vae, z, gids, data.res)
         x = sample_on(net, z, gids, coarse, steps, guidance, gen)
-        own = np.maximum(data.forms[idx[b]], 0)
-        pick = (vae.predict_forms(mu[b]) > 0.5).long().tolist()
-        sheets += [compose_specimen(from_slots(g_np[b], own), from_slots(m_np[b], own), cell),
+        pick = chosen_forms(vae, mu[b][None])[0]
+        sheets += [compose_specimen(g_np[b], m_np[b], cell),
                    compose_specimen(from_slots(((coarse[:, 0] + 1) / 2).cpu().numpy(), pick), None, cell),
                    compose_specimen(from_slots(x.cpu().numpy(), pick), None, cell)]
     w, h = sheets[0].size
@@ -134,6 +133,7 @@ def main():
           f"{sum(q.numel() for q in net.parameters()) / 1e6:.1f}M params")
 
     rng = np.random.default_rng(step + 12345)
+    labels_t = torch.from_numpy(data.form_labels).to(dev)
     t0, acc = time.time(), 0.0
     net.train()
     first = step
@@ -149,14 +149,24 @@ def main():
             mu, lv = vae.encode(to_res(g, vres), torch.from_numpy(obs).to(dev))
             z = mu + a.z_noise * torch.randn_like(mu) * (0.5 * lv).exp()
             z = z[fi_t]
-            coarse = vae_coarse(vae, z, gi_t, data.res)
-        x0 = g[fi_t, gi_t][:, None] * 2 - 1
+            # the slot of the form each target is drawn in: the rule's label for a, g
+            # and J, otherwise the VAE form whose drawing is closest
+            tgt = g[fi_t, gi_t][:, None]
+            L, slots = vae.form_losses(z, gi_t, to_res(tgt, vres), lambda lg, t: F.binary_cross_entropy_with_logits(
+                lg, t, reduction="none").flatten(1).sum(1))
+            var = torch.as_tensor(VARIANT_OF_CHAR, device=dev)[gi_t]
+            labels = labels_t[torch.from_numpy(idx[fi]).to(dev)]
+            lab = torch.where(var >= 0, labels[torch.arange(len(var), device=dev), var.clamp_min(0)],
+                              torch.full_like(var, -1))
+            si_t = slots.gather(1, pick_forms(L, lab)[:, None])[:, 0]
+            coarse = vae_coarse(vae, z, si_t, data.res)
+        x0 = tgt * 2 - 1
         B = len(x0)
         t = torch.sigmoid(torch.randn(B, device=dev))          # logit-normal: focus mid-noise
         noise = torch.randn_like(x0)
         xt = (1 - t)[:, None, None, None] * x0 + t[:, None, None, None] * noise
         drop = torch.rand(B, device=dev) < a.p_uncond
-        v = net(xt, t, z, gi_t, coarse, drop_z=drop)
+        v = net(xt, t, z, si_t, coarse, drop_z=drop)
         loss = F.mse_loss(v, noise - x0)
         opt.zero_grad(set_to_none=True)
         loss.backward()

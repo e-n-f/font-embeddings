@@ -15,7 +15,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .layout import N_GLYPHS
-from .forms import N_SLOTS, PRIMARY, VARIANT_CHARS
+from .forms import CHAR_SLOTS, FORM_SLOTS, N_FORM_LOGITS, N_SLOTS, VARIANT_CHARS, form_groups
 
 
 def gn(c):
@@ -106,29 +106,48 @@ class FontVAE(nn.Module):
     def __init__(self, res=64, zdim=128, gdim=64, base=32, n_attr=3):
         super().__init__()
         self.cfg = dict(res=res, zdim=zdim, gdim=gdim, base=base, n_attr=n_attr)
-        # one slot per glyph form: the 94 characters, then the alternate a, g, J
-        self.glyph_emb_enc = nn.Embedding(N_SLOTS, gdim)
+        # the encoder knows the character (its image shows the form); the decoder
+        # has a slot per form of each variable character (see forms.py)
+        self.glyph_emb_enc = nn.Embedding(N_GLYPHS, gdim)
         self.glyph_emb_dec = nn.Embedding(N_SLOTS, gdim)
         self.enc = GlyphEncoder(res, zdim, gdim, base)
         self.dec = GlyphDecoder(res, zdim, gdim, base)
         # linear probe: encourages weight/italic/width to be linear directions in z
         self.attr_head = nn.Linear(zdim, n_attr)
-        # which form of a, g, J the font uses (logit of the alternate), from z alone
-        self.form_head = nn.Linear(zdim, len(VARIANT_CHARS))
+        # which form of each variable character the font uses, from z alone
+        self.form_head = nn.Linear(zdim, N_FORM_LOGITS)
 
     def load_compatible(self, sd):
-        """Load a state dict, upgrading one from before the alternate-form slots:
-        the new slots start as copies of the primary forms' embeddings and the
-        form head starts untrained.  Returns True if an upgrade was needed."""
+        """Load a state dict, upgrading one with fewer form slots (or none): a new
+        slot starts as a slightly perturbed copy of its character's primary slot
+        (the perturbation lets learned forms drift apart), and a form head of the
+        wrong shape starts untrained.  Returns True if an upgrade was needed."""
         sd = dict(sd)
         old = False
-        for k in ("glyph_emb_enc.weight", "glyph_emb_dec.weight"):
-            w = sd[k]
-            if w.shape[0] == N_GLYPHS:
-                sd[k] = torch.cat([w, w[torch.as_tensor(PRIMARY)]])
-                old = True
-        for k, v in self.form_head.state_dict().items():
-            if "form_head." + k not in sd:
+        w = sd["glyph_emb_enc.weight"]
+        if w.shape[0] != N_GLYPHS:       # per-form encoder slots (an earlier version)
+            sd["glyph_emb_enc.weight"] = w[:N_GLYPHS]
+            old = True
+        w = sd["glyph_emb_dec.weight"]
+        if w.shape[0] != N_SLOTS:
+            new = w[:N_GLYPHS].clone()
+            g = torch.Generator().manual_seed(0)
+            extra = []
+            # an earlier version had exactly one extra slot each for a, g, J, in this order
+            prev = {c: N_GLYPHS + i for i, c in enumerate("agJ")} if w.shape[0] == N_GLYPHS + 3 else {}
+            for c, sl in zip(VARIANT_CHARS, FORM_SLOTS):
+                for k, slot in enumerate(sl[1:]):
+                    if k == 0 and c in prev:
+                        extra.append(w[prev[c]])
+                    else:
+                        base_row = w[sl[0]]
+                        extra.append(base_row + 0.05 * base_row.std() *
+                                     torch.randn(base_row.shape, generator=g).to(base_row))
+            sd["glyph_emb_dec.weight"] = torch.cat([new, torch.stack(extra)])
+            old = True
+        own = self.form_head.state_dict()
+        for k, v in own.items():
+            if sd.get("form_head." + k) is None or sd["form_head." + k].shape != v.shape:
                 sd["form_head." + k] = v
                 old = True
         self.load_state_dict(sd)
@@ -187,5 +206,16 @@ class FontVAE(nn.Module):
         return self.decode(z.expand(N_SLOTS, -1), gids)[:, 0]
 
     def predict_forms(self, z):
-        """z [..., zdim] -> probability that the font uses the alternate a, g, J [..., 3]."""
-        return torch.sigmoid(self.form_head(z))
+        """z [..., zdim] -> for each variable character, the probabilities of its forms
+        (a list over VARIANT_CHARS of [..., N_FORMS[v]])."""
+        return [l.softmax(-1) for l in form_groups(self.form_head(z))]
+
+    def form_losses(self, z, chars, targets, loss_fn):
+        """Draw each target glyph in every form of its character.
+        z [T, zdim], chars [T], targets [T, 1, r, r] -> (losses [T, K_MAX], slots [T, K_MAX]);
+        loss_fn(logits, targets) -> per-image loss; absent forms get a huge loss."""
+        slots = torch.as_tensor(CHAR_SLOTS, device=z.device)[chars]
+        ti, ki = (slots >= 0).nonzero(as_tuple=True)
+        l = loss_fn(self.decode(z[ti], slots[ti, ki]), targets[ti])
+        L = torch.full(slots.shape, 1e9, device=z.device, dtype=l.dtype).index_put((ti, ki), l)
+        return L, slots

@@ -239,7 +239,7 @@ def forms_sheet(root, out, per_row=24, rows=2, seed=0):
     """For a, g and J: random fonts classified as each form, to check the
     classification by eye (forms.py) before training on it."""
     from PIL import Image, ImageDraw
-    from .forms import FORM_NAMES, VARIANT_CHARS, classify_forms
+    from .forms import FORM_NAMES, LABELLED, classify_forms
     meta = json.load(open(os.path.join(root, "meta.json")))
     res, styles = meta["res"], meta["styles"]
     mask = np.load(os.path.join(root, "mask.npy"))
@@ -248,12 +248,12 @@ def forms_sheet(root, out, per_row=24, rows=2, seed=0):
     forms = np.array([classify_forms(np.asarray(glyphs[i]), mask[i]) for i in range(len(styles))])
     rng = np.random.default_rng(seed)
     cell, label = res, 150
-    blocks = [(k, f) for k in range(len(VARIANT_CHARS)) for f in (0, 1)]
+    blocks = [(k, f) for k in range(len(LABELLED)) for f in (0, 1)]
     img = Image.new("L", (label + per_row * cell, len(blocks) * rows * cell + 8 * len(blocks)), 255)
     d = ImageDraw.Draw(img)
     y = 0
     for k, f in blocks:
-        c = VARIANT_CHARS[k]
+        c = LABELLED[k]
         pool = np.flatnonzero(forms[:, k] == f)
         pick = rng.choice(pool, min(len(pool), per_row * rows), replace=False) if len(pool) else []
         d.text((4, y + 4), f"{c} {FORM_NAMES[c][f]}", fill=0)
@@ -278,7 +278,9 @@ class FontData:
         self.glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
                                 shape=(n, N_GLYPHS, self.res, self.res))
         self.mask = np.load(os.path.join(root, "mask.npy"))
-        self.forms = self._forms(root)   # [n, 3] which form of a, g, J each font uses
+        self.forms = self._forms(root)   # [n, 3] which form of a, g, J each font uses (by rule)
+        from .forms import labels_for_variants
+        self.form_labels = labels_for_variants(self.forms)   # [n, len(VARIANT_CHARS)], -1: unknown
         usable = self.mask.sum(1) >= 16   # placeholder fonts are masked out entirely
         fams = sorted({s.family for s, u in zip(self.styles, usable) if u})
         rng = np.random.default_rng(seed)
@@ -328,19 +330,12 @@ class FontData:
     def __len__(self):
         return len(self.styles)
 
-    def batch_chars(self, idx):
-        """(glyphs float32 [B, 94, r, r] in [0, 1], mask bool [B, 94]): the characters as drawn."""
+    def batch(self, idx):
+        """(glyphs float32 [B, 94, r, r] in [0, 1], mask bool [B, 94])."""
         order = np.argsort(idx)
         g = np.empty((len(idx), N_GLYPHS, self.res, self.res), np.uint8)
         g[order] = self.glyphs[np.asarray(idx)[order]]
         return g.astype(np.float32) / 255.0, self.mask[idx]
-
-    def batch(self, idx):
-        """(glyphs [B, 97, r, r], mask [B, 97]) in model slot order: a, g and J go
-        to the slot of their form (see forms.py)."""
-        from .forms import to_slots
-        g, m = self.batch_chars(idx)
-        return to_slots(g, m, self.forms[idx])
 
 
 def main():

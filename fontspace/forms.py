@@ -1,15 +1,25 @@
-"""Alternate letterforms: a, g and J each come in two structurally different forms.
+"""Alternate letterforms: some characters come in structurally different forms.
 
-  a  double-storey (primary)  |  single-storey (alternate)
-  g  single-storey (primary)  |  double-storey / binocular (alternate)
-  J  sits on the baseline     |  descends below it
+A font uses one form or another, never a blend, so a model that learns all of a
+character's forms in one slot averages them and draws ghosts (a 'g' with a faint
+second storey, a 'Q' with a smear where its tail might go).  The decoder therefore
+has one slot per form; the encoder, which sees the glyph, needs no such help.
 
-A font uses one form or the other, never a blend, so a model that learns both
-in one slot averages them and draws ghosts.  The model therefore has a slot
-for each form: the 94 characters' own slots hold the primary forms (the more
-common ones, so earlier checkpoints keep their meaning) and three extra slots
-after them hold the alternates.  Specimens, extraction and rendering still
-speak in 94 characters; to_slots / from_slots convert at the boundary.
+Two kinds of variable character:
+
+  labelled  a, g, J: two forms each, recognised by rule (classify_forms):
+              a  double-storey (primary) | single-storey
+              g  single-storey (primary) | double-storey / binocular
+              J  sits on the baseline    | descends below it
+  learned   Q, 1, $: K forms each, found by the model itself.  In training every
+            form's slot draws the glyph and only the closest is trained (the others
+            get a small share, so none is left unused); each slot thus specialises
+            in one kind of design (Q tails that cross the bowl, that hang below it, ...).
+
+A head on z predicts which form a font uses.  The primary form of each character
+lives in the character's own slot (so earlier checkpoints keep their meaning), the
+others in slots after the 94.  Specimens, extraction and rendering still speak in
+94 characters; from_slots picks a form for each variable character.
 """
 from __future__ import annotations
 
@@ -18,23 +28,41 @@ from scipy import ndimage
 
 from .layout import BASELINE_FRAC, CHAR_INDEX, N_GLYPHS
 
-VARIANT_CHARS = "agJ"
+# character -> names of its forms (labelled) or number of forms (learned)
+VARIANTS = {
+    "a": ("double", "single"),
+    "g": ("single", "double"),
+    "J": ("baseline", "descending"),
+    "Q": 3,
+    "1": 2,
+    "$": 2,
+}
+LABELLED = "agJ"            # classify_forms labels these, in this order
 RULES_VERSION = 4   # bump when classify_forms changes, to recompute cached forms.npy
-FORM_NAMES = {"a": ("double", "single"), "g": ("single", "double"), "J": ("baseline", "descending")}
-N_SLOTS = N_GLYPHS + len(VARIANT_CHARS)
+
+VARIANT_CHARS = "".join(VARIANTS)
+FORM_NAMES = {c: v if isinstance(v, tuple) else tuple(str(i + 1) for i in range(v))
+              for c, v in VARIANTS.items()}
+N_FORMS = [len(FORM_NAMES[c]) for c in VARIANT_CHARS]
+K_MAX = max(N_FORMS)
+N_SLOTS = N_GLYPHS + sum(k - 1 for k in N_FORMS)
 PRIMARY = np.array([CHAR_INDEX[c] for c in VARIANT_CHARS])
-ALTERNATE = np.arange(N_GLYPHS, N_SLOTS)
-SLOT_CHAR = list(range(N_GLYPHS)) + PRIMARY.tolist()   # slot -> character index
 
-
-def slots_of(chars):
-    """All slots that can hold these characters (both forms of a, g, J)."""
-    out = []
-    for c in chars:
-        out.append(CHAR_INDEX[c])
-        if c in VARIANT_CHARS:
-            out.append(N_GLYPHS + VARIANT_CHARS.index(c))
-    return out
+# slots of each variable character's forms, and of every character ([94, K_MAX], -1 padded)
+FORM_SLOTS = []
+_next = N_GLYPHS
+for _c, _k in zip(VARIANT_CHARS, N_FORMS):
+    FORM_SLOTS.append([CHAR_INDEX[_c]] + list(range(_next, _next + _k - 1)))
+    _next += _k - 1
+CHAR_SLOTS = np.full((N_GLYPHS, K_MAX), -1, np.int64)
+CHAR_SLOTS[:, 0] = np.arange(N_GLYPHS)
+VARIANT_OF_CHAR = np.full(N_GLYPHS, -1, np.int64)
+for _v, (_c, _sl) in enumerate(zip(VARIANT_CHARS, FORM_SLOTS)):
+    CHAR_SLOTS[CHAR_INDEX[_c], :len(_sl)] = _sl
+    VARIANT_OF_CHAR[CHAR_INDEX[_c]] = _v
+# the form head's logits: one group of N_FORMS[v] per variable character
+FORM_OFFSETS = np.cumsum([0] + N_FORMS)
+N_FORM_LOGITS = int(FORM_OFFSETS[-1])
 
 
 def _holes(ink):
@@ -114,7 +142,7 @@ def classify_forms(glyphs, mask):
     thr = 127 if glyphs.dtype == np.uint8 else 0.5
     r = glyphs.shape[-1]
     base = BASELINE_FRAC * r
-    out = np.full(len(VARIANT_CHARS), -1, np.int8)
+    out = np.full(len(LABELLED), -1, np.int8)
     ink = lambda c: glyphs[CHAR_INDEX[c]] > thr
 
     top = None
@@ -168,33 +196,46 @@ def classify_forms(glyphs, mask):
     return out
 
 
-def to_slots(glyphs, mask, forms=None):
-    """[..., 94, r, r] glyphs and [..., 94] mask -> [..., 97] slot arrays.
-    Each a, g, J goes to the slot of its own form; forms [..., 3] as from
-    classify_forms (computed here for a single font if not given)."""
-    if forms is None:
-        forms = classify_forms(glyphs, mask)
-    forms = np.asarray(forms)
-    g = np.concatenate([glyphs, glyphs[..., PRIMARY, :, :]], axis=-3)
-    alt = forms == 1
-    m = np.concatenate([mask & True, mask[..., PRIMARY] & alt], axis=-1)
-    m[..., PRIMARY] &= ~alt
-    return g, m
-
-
 def from_slots(x, choice):
-    """[..., 97, ...] per-slot array -> [..., 94, ...], taking for a, g, J the
-    slot of the chosen form (choice: 3 ints, 0 primary / 1 alternate)."""
-    x = np.asarray(x) if not hasattr(x, "index_select") else x
-    out = x[:N_GLYPHS].clone() if hasattr(x, "clone") else x[:N_GLYPHS].copy()
-    for k, ch in enumerate(choice):
-        if ch == 1:
-            out[PRIMARY[k]] = x[ALTERNATE[k]]
+    """[N_SLOTS, ...] per-slot array (numpy or torch) -> [94, ...], drawing each
+    variable character in the chosen form (choice: one form index per VARIANT_CHARS)."""
+    out = x[:N_GLYPHS].clone() if hasattr(x, "clone") else np.array(x[:N_GLYPHS])
+    for v, k in enumerate(choice):
+        if k > 0:
+            out[PRIMARY[v]] = x[FORM_SLOTS[v][k]]
     return out
 
 
+def char_slots(choice):
+    """The slot drawing each of the 94 characters, for these forms."""
+    return from_slots(np.arange(N_SLOTS), choice)
+
+
+def form_groups(logits):
+    """[..., N_FORM_LOGITS] -> list over VARIANT_CHARS of [..., N_FORMS[v]] logits."""
+    return [logits[..., FORM_OFFSETS[v]:FORM_OFFSETS[v + 1]] for v in range(len(N_FORMS))]
+
+
+def labels_for_variants(labelled):
+    """classify_forms output ([..., len(LABELLED)]) -> [..., len(VARIANT_CHARS)], -1 for
+    the learned characters (and for labelled ones whose glyph is absent)."""
+    labelled = np.asarray(labelled)
+    out = np.full(labelled.shape[:-1] + (len(VARIANT_CHARS),), -1, np.int64)
+    for j, c in enumerate(LABELLED):
+        out[..., VARIANT_CHARS.index(c)] = labelled[..., j]
+    return out
+
+
+def pick_forms(losses, labels):
+    """Training's choice of form per target glyph: the rule's label where there is
+    one, else the form whose slot draws the glyph best.
+    losses [T, K_MAX] (from FontVAE.form_losses), labels [T] (-1: none) -> [T]."""
+    best = losses.detach().argmin(1)
+    return labels.where(labels >= 0, best)
+
+
 def parse_form_overrides(specs):
-    """['a=single', 'J=descending'] -> {0: 1, 2: 1} (variant index -> form)."""
+    """['a=single', 'Q=2'] -> {variant index: form index}."""
     out = {}
     for s in specs or []:
         c, _, name = s.partition("=")
@@ -206,10 +247,12 @@ def parse_form_overrides(specs):
 
 
 def describe(choice, probs=None):
+    """'a=double (0.93), ..., Q=2 (0.61)': each chosen form, as --form takes it, with the
+    model's probability of it."""
     parts = []
-    for k, c in enumerate(VARIANT_CHARS):
-        s = f"{c} {FORM_NAMES[c][choice[k]]}"
+    for v, c in enumerate(VARIANT_CHARS):
+        s = f"{c}={FORM_NAMES[c][choice[v]]}"
         if probs is not None:
-            s += f" ({probs[k]:.2f})"
+            s += f" ({probs[v][choice[v]]:.2f})"
         parts.append(s)
     return ", ".join(parts)
