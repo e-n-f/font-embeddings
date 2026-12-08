@@ -138,19 +138,20 @@ def variant_recon(model, z, fi_t, gi_t, targets, labels_b, grad_w, share):
 def form_loss(model, mus, labels_b, fi_t, var, lab, choice):
     """Cross-entropy of the form head: against the rule's labels for every font of the
     batch (from each embedding in mus), and against the forms chosen in training for
-    the targets of learned characters (from the first)."""
+    the targets of learned characters (from the first).  Masked rather than selected,
+    so tensor shapes stay the same from step to step (see FontVAE.encode)."""
     groups = [form_groups(model.form_head(m)) for m in mus]
-    terms = []
-    for v in range(len(VARIANT_CHARS)):
-        known = labels_b[:, v] >= 0
-        if known.any():
-            terms += [F.cross_entropy(g[v][known], labels_b[known, v]) for g in groups]
-        t = (var == v) & (lab < 0)
-        if t.any():
-            terms.append(F.cross_entropy(groups[0][v][fi_t[t]], choice[t]))
-    if not terms:
-        return torch.zeros((), device=mus[0].device)
-    return 2 * sum(terms) / len(terms)
+    num = den = 0.0
+    for v, K in enumerate(N_FORMS):
+        known = (labels_b[:, v] >= 0).float()
+        y = labels_b[:, v].clamp(0, K - 1)
+        for g in groups:
+            num = num + (F.cross_entropy(g[v], y, reduction="none") * known).sum()
+            den = den + known.sum()
+        t = ((var == v) & (lab < 0)).float()
+        num = num + (F.cross_entropy(groups[0][v][fi_t], choice.clamp(0, K - 1), reduction="none") * t).sum()
+        den = den + t.sum()
+    return 2 * num / den.clamp_min(1)
 
 
 def kl_normal(mu, logvar):
@@ -286,7 +287,8 @@ def main():
     labels_t = torch.from_numpy(data.form_labels).to(dev)
     t0, hist = time.time(), {}
     learned = [v for v, c in enumerate(VARIANT_CHARS) if c not in LABELLED]
-    wins = np.zeros((len(VARIANT_CHARS), max(N_FORMS)))   # how often each learned form is trained
+    wins = torch.zeros(len(VARIANT_CHARS) * max(N_FORMS), device=dev)   # how often each learned form won
+    first = step
     model.train()
     while step < a.steps:
         ts = time.time()
@@ -341,11 +343,11 @@ def main():
         step += 1
 
         with torch.no_grad():
-            w = (var >= 0) & (lab < 0)
-            np.add.at(wins, (var[w].cpu().numpy(), choice[w].cpu().numpy()), 1)
+            w = ((var >= 0) & (lab < 0)).float()
+            wins.scatter_add_(0, var.clamp_min(0) * max(N_FORMS) + choice, w)
         for k, v in dict(rec=rec_best.mean(), kl=kl, cons=cons, lin=lin, attr=attr, form=form).items():
             hist[k] = hist.get(k, 0.0) + float(v.detach())
-        if step in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
+        if step - first in (1, 2, 3, 5, 10, 20, 50):   # early feedback; the first step includes warm-up
             print(f"  step {step} took {time.time() - ts:.2f}s (loading data {t_data:.2f}s)"
                   f"{memory_report(dev)}", flush=True)
         if step % a.log_every == 0:
@@ -353,13 +355,14 @@ def main():
             print(f"step {step} " + " ".join(f"{k} {v / a.log_every:.2f}" for k, v in hist.items())
                   + f" | {a.log_every / dt:.2f} it/s", flush=True)
             hist, t0 = {}, time.time()
-        if step % (10 * a.log_every) == 0 and wins.sum():
+        if step % (10 * a.log_every) == 0:
             # share of training examples each learned form won: a form near 0% is unused
+            wn = wins.view(len(VARIANT_CHARS), -1).cpu().numpy()
             print("  learned forms used: " + ", ".join(
-                f"{VARIANT_CHARS[v]} " + "/".join(f"{100 * x / max(1, wins[v].sum()):.0f}"
-                                                  for x in wins[v, :N_FORMS[v]]) + "%"
+                f"{VARIANT_CHARS[v]} " + "/".join(f"{100 * x / max(1, wn[v].sum()):.0f}"
+                                                  for x in wn[v, :N_FORMS[v]]) + "%"
                 for v in learned), flush=True)
-            wins[:] = 0
+            wins.zero_()
         if step % a.save_every == 0 or step == a.steps:
             torch.save(dict(model=model.state_dict(), cfg=model.cfg, opt=opt.state_dict(),
                             sched=sched.state_dict(), step=step), ck)

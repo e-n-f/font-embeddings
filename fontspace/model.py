@@ -10,6 +10,7 @@ The decoder renders any glyph of the font from (z, character).
 """
 from __future__ import annotations
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -214,8 +215,18 @@ class FontVAE(nn.Module):
         """Draw each target glyph in every form of its character.
         z [T, zdim], chars [T], targets [T, 1, r, r] -> (losses [T, K_MAX], slots [T, K_MAX]);
         loss_fn(logits, targets) -> per-image loss; absent forms get a huge loss."""
-        slots = torch.as_tensor(CHAR_SLOTS, device=z.device)[chars]
-        ti, ki = (slots >= 0).nonzero(as_tuple=True)
-        l = loss_fn(self.decode(z[ti], slots[ti, ki]), targets[ti])
-        L = torch.full(slots.shape, 1e9, device=z.device, dtype=l.dtype).index_put((ti, ki), l)
+        # which (target, form) pairs exist is worked out on the CPU, and their number
+        # padded to a multiple of 16, so the GPU sees only a few shapes from step to step
+        # (see encode); padding rows land in a spare cell that is dropped
+        T, K = len(chars), CHAR_SLOTS.shape[1]
+        cs = CHAR_SLOTS[np.asarray(chars.cpu() if torch.is_tensor(chars) else chars)]
+        ti, ki = np.nonzero(cs >= 0)
+        pad = -len(ti) % 16
+        rows = torch.from_numpy(np.r_[ti, np.zeros(pad, np.int64)]).to(z.device)
+        sl = torch.from_numpy(np.r_[cs[ti, ki], np.zeros(pad, np.int64)]).to(z.device)
+        cell = torch.from_numpy(np.r_[ti * K + ki, np.full(pad, T * K)]).to(z.device)
+        l = loss_fn(self.decode(z[rows], sl), targets[rows])
+        L = torch.full((T * K + 1,), 1e9, device=z.device, dtype=l.dtype).scatter(0, cell, l)
+        L = L[:T * K].view(T, K)
+        slots = torch.from_numpy(cs).to(z.device)
         return L, slots
