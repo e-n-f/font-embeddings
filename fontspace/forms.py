@@ -11,7 +11,7 @@ Two kinds of variable character:
               a  double-storey (primary) | single-storey
               g  single-storey (primary) | double-storey / binocular
               J  sits on the baseline    | descends below it
-  learned   Q, 1, $: K forms each, found by the model itself.  In training every
+  learned   Q, 1, $, @: K forms each, found by the model itself.  In training every
             form's slot draws the glyph and only the closest is trained (the others
             get a small share, so none is left unused); each slot thus specialises
             in one kind of design (Q tails that cross the bowl, that hang below it, ...).
@@ -36,7 +36,10 @@ VARIANTS = {
     "Q": 3,
     "1": 2,
     "$": 2,
+    "@": 3,
 }
+# add new characters at the end: an older checkpoint's slots and form-head rows are
+# then a prefix of the new ones, and FontVAE.load_compatible keeps them
 LABELLED = "agJ"            # classify_forms labels these, in this order
 RULES_VERSION = 4   # bump when classify_forms changes, to recompute cached forms.npy
 

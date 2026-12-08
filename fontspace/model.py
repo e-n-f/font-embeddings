@@ -131,24 +131,24 @@ class FontVAE(nn.Module):
             old = True
         w = sd["glyph_emb_dec.weight"]
         if w.shape[0] != N_SLOTS:
-            new = w[:N_GLYPHS].clone()
             g = torch.Generator().manual_seed(0)
-            extra = []
-            # an earlier version had exactly one extra slot each for a, g, J, in this order
-            prev = {c: N_GLYPHS + i for i, c in enumerate("agJ")} if w.shape[0] == N_GLYPHS + 3 else {}
+            rows = list(w[:N_SLOTS])
             for c, sl in zip(VARIANT_CHARS, FORM_SLOTS):
-                for k, slot in enumerate(sl[1:]):
-                    if k == 0 and c in prev:
-                        extra.append(w[prev[c]])
-                    else:
+                for slot in sl[1:]:
+                    if slot >= len(rows):    # a slot the checkpoint lacks
                         base_row = w[sl[0]]
-                        extra.append(base_row + 0.05 * base_row.std() *
-                                     torch.randn(base_row.shape, generator=g).to(base_row))
-            sd["glyph_emb_dec.weight"] = torch.cat([new, torch.stack(extra)])
+                        rows.append(base_row + 0.05 * base_row.std() *
+                                    torch.randn(base_row.shape, generator=g).to(base_row))
+            sd["glyph_emb_dec.weight"] = torch.stack(rows)
             old = True
+        # form head: keep the rows of the characters the checkpoint already had
         own = self.form_head.state_dict()
         for k, v in own.items():
-            if sd.get("form_head." + k) is None or sd["form_head." + k].shape != v.shape:
+            have = sd.get("form_head." + k)
+            if have is None or have.shape != v.shape:
+                if have is not None and have.shape[1:] == v.shape[1:] and have.shape[0] < v.shape[0]:
+                    v = v.clone()
+                    v[:have.shape[0]] = have
                 sd["form_head." + k] = v
                 old = True
         self.load_state_dict(sd)

@@ -10,7 +10,7 @@ Each step, for a batch of fonts:
   * for evenly spaced weights of one family, pull the middle weight's embedding to
     the midpoint of its neighbours (makes weight a straight line in z),
   * linearly predict weight / italic / width from the embedding (linear attributes),
-  * draw each target of a variable character (a, g, J, Q, 1, $) in every one of its
+  * draw each target of a variable character (a, g, J, Q, 1, $, @) in every one of its
     forms and train the right one: the rule's label for a, g and J, else whichever
     comes closest (see forms.py); and predict from z which form the font uses.
 """
