@@ -542,9 +542,13 @@ def cmd_finetune(a, run):
     z = z_enc = run.encode(glyphs, mask & ~holdout)[0]
     if a.refine:
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
-    forms = np.full(len(VARIANT_CHARS), -1, np.int8)   # the forms it is fitted in
-    for k, v in run.match_forms(z, glyphs, mask & ~holdout).items():
-        forms[k] = v
+    # the forms it is fitted in, all saved so that decoding draws the slots that were
+    # trained and guarded: the specimen's own where it shows them, the others chosen
+    # at the encoder's z, where keep draws its reference (a refined z can prefer a
+    # form the shared decoder only half draws there)
+    run.form_override = {**dict(enumerate(run.choose_forms(z_enc)[0])),
+                         **run.match_forms(z, glyphs, mask & ~holdout)}
+    forms = np.asarray(run.choose_forms(z)[0], np.int8)
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
                           keep_z=z_enc)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
