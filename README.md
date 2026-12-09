@@ -74,6 +74,8 @@ are kept.
 Get specimens into this layout in either of two ways:
 
 * **From a font file:** `python -m fontspace specimen Font.ttf -o spec.png [--axis wght=650]`
+  (`.ttf`, `.otf`, `.ttc`/`.otc` collections and variable fonts; when a file holds several
+  styles, they are listed and `--style N` picks one)
 * **From an irregular scan:** write a transcription with one line per row of glyphs, then
   run `extract`. See `examples/geneva.txt` for
   [this Geneva scan](https://github.com/e-n-f/type-revivals/blob/71895706205ac15d38c46333856c633a8b3f8057/classic-mac/scans/geneva-upscaled.png).

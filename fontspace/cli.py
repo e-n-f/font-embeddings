@@ -504,7 +504,13 @@ def cmd_specimen(a):
     styles = list_styles(a.font)
     if not styles:
         sys.exit("font lacks the Latin alphabet or could not be read")
-    st = styles[0]
+    if len(styles) > 1:
+        print("styles in this file (pick one with --style N):", file=sys.stderr)
+        for i, x in enumerate(styles):
+            print(f"  {i}: {x.label}", file=sys.stderr)
+    if not 0 <= a.style < len(styles):
+        sys.exit(f"--style {a.style}: the file has styles 0-{len(styles) - 1}")
+    st = styles[a.style]
     coords = dict(kv.split("=") for kv in a.axis)
     if coords:
         st = Style(st.path, st.face, st.family, st.weight, st.italic, st.width,
@@ -657,6 +663,8 @@ def main(argv=None):
     s = sub.add_parser("specimen", help="render a canonical specimen of a font file")
     s.add_argument("font"); s.add_argument("-o", "--out", required=True)
     s.add_argument("--axis", action="append", default=[], help="variable axis, e.g. wght=700")
+    s.add_argument("--style", type=int, default=0,
+                   help="which style of a collection (.ttc) or variable font (listed when there are several)")
     s.add_argument("--cell", type=int, default=SPECIMEN_CELL)
 
     s = sub.add_parser("extract", help="irregular specimen image -> canonical specimen")
