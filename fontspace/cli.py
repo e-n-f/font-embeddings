@@ -121,7 +121,8 @@ class Run:
 
         The one-pass encoder regresses unusual designs towards the average; a few
         hundred gradient steps on z alone fit them much more closely while keeping
-        z an ordinary point of the space (a Gaussian prior term keeps it in range).
+        z an ordinary point of the space (a Gaussian prior term keeps it in range;
+        the fewer glyphs the specimen shows, the more that prior counts).
         """
         gids = torch.from_numpy(self.slots_for(z, glyphs, mask)[mask]).to(self.dev)
         target = torch.from_numpy(glyphs[mask]).float().to(self.dev)[:, None]
@@ -132,7 +133,11 @@ class Run:
         for i in range(steps):
             logits = self.model.decode(zt.expand(len(gids), -1), gids)
             rec = F.binary_cross_entropy_with_logits(logits, target, reduction="none").flatten(1).sum(1).mean()
-            loss = rec * N_GLYPHS + prior_w * 0.5 * zt.pow(2).sum()
+            # the evidence is the glyphs the specimen shows: five glyphs must not pull
+            # z as hard as a whole font would, or z goes wherever the shared decoder
+            # draws those five best, whatever it then does to the rest (a logo's a
+            # turning every round lowercase letter into an a)
+            loss = rec * len(gids) + prior_w * 0.5 * zt.pow(2).sum()
             opt.zero_grad()
             loss.backward()
             opt.step()
