@@ -149,7 +149,7 @@ class Run:
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2,
                  keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35,
-                 distinct=50.0, distinct_margin=0.5):
+                 distinct=50.0, distinct_margin=0.5, distinct_alike=0.95):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -260,6 +260,11 @@ class Run:
                     # the shared decoder draws them (blurred, so that strokes need not
                     # land on the same pixels)
                     contrast_ref = unit(blur(pb_all[:, None] - pb_full[tr][None]))
+                    # only for pairs the shared decoder draws alike (o and a, e and c, not
+                    # o and B or a comma), which are the ones finetuning can merge; held
+                    # to it, unlike pairs only lose their fine strokes
+                    shape = unit(blur(pb_full, 2.0))
+                    alike = ((shape[unseen] @ shape[tr].T) > distinct_alike).float()
 
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
@@ -276,7 +281,7 @@ class Run:
                 # penalised only where they correlate too little with the shared ones
                 d = unit(blur(torch.sigmoid(lg)[:, None] - g[tr][:, None][None]))
                 corr = (d * contrast_ref[k]).sum(-1)
-                loss = loss + distinct * F.relu(distinct_margin - corr).sum(1).mean()
+                loss = loss + distinct * (F.relu(distinct_margin - corr) * alike[k]).sum(1).mean()
             return loss
 
         def err(ids):
