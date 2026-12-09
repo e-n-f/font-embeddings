@@ -190,6 +190,14 @@ class Run:
         unseen = torch.from_numpy(np.flatnonzero(~train)).to(self.dev)
         rng = torch.Generator(device="cpu").manual_seed(seed)
         tol = max(1, self.res // 20)         # how far ink may move from the shared drawing
+
+        def pool(x, tols):
+            # max over a (2t+1)-square around each pixel, t chosen per glyph
+            out = torch.empty_like(x)
+            for t in tols.unique().tolist():
+                i = tols == t
+                out[i] = F.max_pool2d(x[i], 2 * t + 1, 1, t)
+            return out
         # the shared decoder's drawing of each unseen glyph, made once, at the encoder's
         # z: refining and finetuning fit z to the specimen alone, and a caps-only
         # specimen's fitted z can be one where the shared decoder draws lowercase
@@ -207,7 +215,17 @@ class Run:
                 # surely there must be ink within tol (strokes may move, not vanish; a
                 # stroke much fainter than the rest, such as a foot it hedges about, is
                 # not required)
-                near_all = (F.max_pool2d(pb_all, 2 * tol + 1, 1, tol) > 0.1).float()
+                # the tolerance shrinks with the glyph: lowercase drawn small (a logo's
+                # at 16 pixels) differ from each other by less than tol, and an e or o
+                # could become the specimen's a without leaving the limits.  It is
+                # about a tenth of the glyph's larger extent, at most tol.
+                core = pb_all > 0.5 * pb_all.amax((1, 2, 3), keepdim=True)
+                rows, cols = core.any(3)[:, 0], core.any(2)[:, 0]
+                extent = lambda m: (m.shape[1] - m.int().argmax(1) - m.flip(1).int().argmax(1)) * m.any(1)
+                size = torch.maximum(extent(rows), extent(cols))
+                tols = (size.float() / 8).round().clamp(1, tol).long()
+                tols_all = tols
+                near_all = (pool(pb_all, tols) > 0.1).float()
                 # "surely" relative to the glyph's own darkest ink: = ~ _ and a hedged J
                 # are drawn faint all over, and their strokes are still required
                 rel = pb_all / pb_all.amax((1, 2, 3), keepdim=True).clamp(min=0.2)
@@ -218,7 +236,7 @@ class Run:
                 # what a closing of the sure ink fills where the drawing is faint
                 # (often blurry there rather than empty; a hedged stroke between two
                 # sure ones, drawn at 30-50%, stays allowed though not required).
-                closed = -F.max_pool2d(-F.max_pool2d(sure_all, 2 * tol + 1, 1, tol), 2 * tol + 1, 1, tol)
+                closed = -pool(-pool(sure_all, tols), tols)
                 near_all = near_all * (1 - closed * (rel < min(0.3, keep_sure)).float())
                 # a glyph drawn almost the same as another (Q and O, l and I) is told
                 # apart from it by ink the shared decoder may draw only faintly, such
@@ -236,12 +254,12 @@ class Run:
 
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
-            pick, near, sure = unseen[k], near_all[k], sure_all[k]
+            pick, near, sure, tk = unseen[k], near_all[k], sure_all[k], tols_all[k]
             lg = dec(zt.expand(len(pick), -1), emb(slots[pick]))
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") * (1 - near)
             # the most ink within tol of each pixel (max-pooling the logits keeps the
             # gradient on the pixel that would supply it)
-            nearby = F.max_pool2d(lg, 2 * tol + 1, 1, tol)
+            nearby = pool(lg, tk)
             gap = F.binary_cross_entropy_with_logits(nearby, torch.ones_like(lg), reduction="none") * sure
             return (stray + gap).flatten(1).sum(1).mean()
 
