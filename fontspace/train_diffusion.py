@@ -29,7 +29,8 @@ from .diffusion import GlyphUNet, sample, vae_coarse
 from .forms import N_SLOTS, from_slots, pick_forms, VARIANT_OF_CHAR
 from .layout import compose_specimen
 from .model import FontVAE
-from .train import chosen_forms, demo_chars, memory_report, pick_device, sample_subsets, sample_targets
+from .train import (chosen_forms, demo_chars, memory_report, pick_device, release_cache, sample_subsets,
+                    sample_targets)
 
 
 def load_vae(run, dev):
@@ -105,6 +106,8 @@ def main():
     p.add_argument("--device")
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--save-every", type=int, default=2000)
+    p.add_argument("--release-every", type=int, default=100,
+                   help="release cached GPU memory every this many steps (0: never)")
     p.add_argument("--resume", action="store_true")
     a = p.parse_args()
 
@@ -182,14 +185,17 @@ def main():
         acc += loss.item()
         if step - first in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
             print(f"  step {step} took {time.time() - ts:.2f}s{memory_report(dev)}", flush=True)
+        if a.release_every and step % a.release_every == 0:
+            release_cache(dev)
         if step % a.log_every == 0:
             print(f"step {step} loss {acc / a.log_every:.4f} | "
-                  f"{a.log_every / (time.time() - t0):.2f} it/s", flush=True)
+                  f"{a.log_every / (time.time() - t0):.2f} it/s{memory_report(dev)}", flush=True)
             t0, acc = time.time(), 0.0
         if step % a.save_every == 0 or step == a.steps:
             torch.save(dict(model=net.state_dict(), ema=ema.state_dict(), opt=opt.state_dict(),
                             cfg=net.cfg, step=step, vae=os.path.abspath(a.vae)), ck)
             sample_sheet(ema, vae, data, dev, os.path.join(out, f"samples_{step:06d}.png"))
+            release_cache(dev)
             t0 = time.time()
 
 
