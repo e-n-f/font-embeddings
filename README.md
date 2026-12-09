@@ -381,6 +381,16 @@ models need more steps than the VAE; give it at least 20–50k.
 python -m fontspace decode hit-parade.npz --diffusion -o hp.png --guidance 2
 ```
 
+For a font known only from a partial specimen, decode a fine-tuned `.pt` rather than an
+embedding. The VAE drawing that guides diffusion then comes from the decoder fine-tuned
+on that font, not the shared decoder's guess. The shared decoder hesitates between shapes
+for glyphs the specimen lacks, and diffusion turns that hesitation into blocky fragments:
+
+```bash
+python -m fontspace finetune hit-parade-spec.png -o hit-parade.pt
+python -m fontspace decode hit-parade.pt --diffusion -o hp.png
+```
+
 `--seed` picks the noise. The same seed is used for every glyph and every call, so
 edits and interpolations stay comparable.
 
