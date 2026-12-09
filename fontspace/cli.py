@@ -589,7 +589,8 @@ def cmd_finetune(a, run):
                          **run.match_forms(z, glyphs, mask & ~holdout)}
     forms = np.asarray(run.choose_forms(z)[0], np.int8)
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
-                          keep_z=z_enc, keep_sure=a.keep_sure, distinct=a.distinct)
+                          keep_z=z_enc, keep_sure=a.keep_sure, distinct=a.distinct,
+                          distinct_margin=a.distinct_margin)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -745,6 +746,8 @@ def main(argv=None):
     s.add_argument("--distinct", type=float, default=50.0,
                    help="keep glyphs the specimen lacks as different from its glyphs as the shared "
                         "decoder draws them (stops a few-letter specimen turning e and o into its a; 0: off)")
+    s.add_argument("--distinct-margin", type=float, default=0.5,
+                   help="how closely (correlation, 0-1) the differences must match (default 0.5)")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
     s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")
