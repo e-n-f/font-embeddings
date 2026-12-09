@@ -148,8 +148,7 @@ class Run:
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2,
-                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35,
-                 distinct=50.0, distinct_margin=0.5, distinct_alike=0.95):
+                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -168,13 +167,6 @@ class Run:
         for ink in the narrow gaps the shared drawing leaves between its strokes.
         Strokes can move and change shape, but not appear or vanish: the specimen's
         E cannot lend its middle arm to F and L, nor can an h lose its ascender.
-
-        distinct keeps each guarded glyph different from the specimen's glyphs in the
-        way the shared decoder draws it different: the difference between, say, its
-        o and the specimen's a must look like the difference between the shared o and
-        a.  Without it a specimen of a few letters (a logo's a n y) can turn every
-        round lowercase letter into its a, which the limits above allow, since an a
-        lies mostly within a few pixels of an o or e.
         """
         from .train import recon_loss
         if holdout is None:
@@ -198,20 +190,6 @@ class Run:
         unseen = torch.from_numpy(np.flatnonzero(~train)).to(self.dev)
         rng = torch.Generator(device="cpu").manual_seed(seed)
         tol = max(1, self.res // 20)         # how far ink may move from the shared drawing
-        def blur(x, s=1.0):
-            r = 3
-            t = torch.arange(-r, r + 1, device=x.device, dtype=x.dtype)
-            k = torch.exp(-t ** 2 / (2 * s * s))
-            k = k / k.sum()
-            sh = x.shape
-            x = x.reshape(-1, 1, *sh[-2:])
-            x = F.conv2d(x, k.view(1, 1, 1, -1), padding=(0, r))
-            return F.conv2d(x, k.view(1, 1, -1, 1), padding=(r, 0)).reshape(sh)
-
-        def unit(x):
-            x = x.flatten(-3)
-            return x / x.norm(dim=-1, keepdim=True).clamp(min=1e-3)
-
         # the shared decoder's drawing of each unseen glyph, made once, at the encoder's
         # z: refining and finetuning fit z to the specimen alone, and a caps-only
         # specimen's fitted z can be one where the shared decoder draws lowercase
@@ -255,16 +233,6 @@ class Run:
                     * (best > 0.85).float()[:, None, None, None]
                 sure_all = torch.maximum(sure_all, apart)
                 near_all = torch.maximum(near_all, apart)
-                if distinct and len(tr):
-                    # how each unseen glyph differs from each of the specimen's, as
-                    # the shared decoder draws them (blurred, so that strokes need not
-                    # land on the same pixels)
-                    contrast_ref = unit(blur(pb_all[:, None] - pb_full[tr][None]))
-                    # only for pairs the shared decoder draws alike (o and a, e and c, not
-                    # o and B or a comma), which are the ones finetuning can merge; held
-                    # to it, unlike pairs only lose their fine strokes
-                    shape = unit(blur(pb_full, 2.0))
-                    alike = ((shape[unseen] @ shape[tr].T) > distinct_alike).float()
 
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
@@ -275,14 +243,7 @@ class Run:
             # gradient on the pixel that would supply it)
             nearby = F.max_pool2d(lg, 2 * tol + 1, 1, tol)
             gap = F.binary_cross_entropy_with_logits(nearby, torch.ones_like(lg), reduction="none") * sure
-            loss = (stray + gap).flatten(1).sum(1).mean()
-            if distinct and len(tr):
-                # the same differences as drawn now, against the specimen's own glyphs:
-                # penalised only where they correlate too little with the shared ones
-                d = unit(blur(torch.sigmoid(lg)[:, None] - g[tr][:, None][None]))
-                corr = (d * contrast_ref[k]).sum(-1)
-                loss = loss + distinct * (F.relu(distinct_margin - corr) * alike[k]).sum(1).mean()
-            return loss
+            return (stray + gap).flatten(1).sum(1).mean()
 
         def err(ids):
             with torch.no_grad():
@@ -594,8 +555,7 @@ def cmd_finetune(a, run):
                          **run.match_forms(z, glyphs, mask & ~holdout)}
     forms = np.asarray(run.choose_forms(z)[0], np.int8)
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
-                          keep_z=z_enc, keep_sure=a.keep_sure, distinct=a.distinct,
-                          distinct_margin=a.distinct_margin)
+                          keep_z=z_enc, keep_sure=a.keep_sure)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -748,11 +708,6 @@ def main(argv=None):
                         "holds on to faint strokes (a 4's diagonal), and to hedged ones too (a foot "
                         "on r); higher lets both go.  The default keeps letters whole; try 0.5 if a "
                         "plain font's lowercase grows feet or serifs (default 0.35)")
-    s.add_argument("--distinct", type=float, default=50.0,
-                   help="keep glyphs the specimen lacks as different from its glyphs as the shared "
-                        "decoder draws them (stops a few-letter specimen turning e and o into its a; 0: off)")
-    s.add_argument("--distinct-margin", type=float, default=0.5,
-                   help="how closely (correlation, 0-1) the differences must match (default 0.5)")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
     s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")
