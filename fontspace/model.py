@@ -211,22 +211,30 @@ class FontVAE(nn.Module):
         (a list over VARIANT_CHARS of [..., N_FORMS[v]])."""
         return [l.softmax(-1) for l in form_groups(self.form_head(z))]
 
-    def form_losses(self, z, chars, targets, loss_fn):
+    def form_losses(self, z, chars, targets, loss_fn, variable_only=False):
         """Draw each target glyph in every form of its character.
         z [T, zdim], chars [T], targets [T, 1, r, r] -> (losses [T, K_MAX], slots [T, K_MAX]);
-        loss_fn(logits, targets) -> per-image loss; absent forms get a huge loss."""
+        loss_fn(logits, targets) -> per-image loss; absent forms get a huge loss.
+        variable_only: draw only characters with several forms, which is all choosing a
+        form needs; the others get loss 0 for their one form."""
         # which (target, form) pairs exist is worked out on the CPU, and their number
         # padded to a multiple of 16, so the GPU sees only a few shapes from step to step
         # (see encode); padding rows land in a spare cell that is dropped
         T, K = len(chars), CHAR_SLOTS.shape[1]
         cs = CHAR_SLOTS[np.asarray(chars.cpu() if torch.is_tensor(chars) else chars)]
-        ti, ki = np.nonzero(cs >= 0)
-        pad = -len(ti) % 16
+        drawn = cs >= 0
+        base = np.full(T * K + 1, 1e9, np.float32)
+        if variable_only:
+            single = drawn.sum(1) == 1
+            base[:T * K][(drawn & single[:, None]).ravel()] = 0.0
+            drawn &= ~single[:, None]
+        ti, ki = np.nonzero(drawn)
+        pad = -len(ti) % 16 or (16 if not len(ti) else 0)
         rows = torch.from_numpy(np.r_[ti, np.zeros(pad, np.int64)]).to(z.device)
         sl = torch.from_numpy(np.r_[cs[ti, ki], np.zeros(pad, np.int64)]).to(z.device)
         cell = torch.from_numpy(np.r_[ti * K + ki, np.full(pad, T * K)]).to(z.device)
         l = loss_fn(self.decode(z[rows], sl), targets[rows])
-        L = torch.full((T * K + 1,), 1e9, device=z.device, dtype=l.dtype).scatter(0, cell, l)
+        L = torch.from_numpy(base).to(z.device, l.dtype).scatter(0, cell, l)
         L = L[:T * K].view(T, K)
         slots = torch.from_numpy(cs).to(z.device)
         return L, slots
