@@ -152,7 +152,7 @@ def main():
             # the slot of the form each target is drawn in: the rule's label for a, g
             # and J, otherwise the VAE form whose drawing is closest
             tgt = g[fi_t, gi_t][:, None]
-            L, slots = vae.form_losses(z, gi_t, to_res(tgt, vres), lambda lg, t: F.binary_cross_entropy_with_logits(
+            L, slots = vae.form_losses(z, gi, to_res(tgt, vres), lambda lg, t: F.binary_cross_entropy_with_logits(
                 lg, t, reduction="none").flatten(1).sum(1), variable_only=True)
             var = torch.as_tensor(VARIANT_OF_CHAR, device=dev)[gi_t]
             labels = labels_t[torch.from_numpy(idx[fi]).to(dev)]
