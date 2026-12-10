@@ -40,6 +40,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | disabled-parking-sign.png | a condensed "Parking by disabled permit only / tow-away zone" sign: $ - 0 2 5 A B D E F G I K L M N O P R S T U W Y Z (each the most typical of its occurrences, lines scaled to one cap height; the O from ONLY, scratches across the F filled) |
 | hand-lettered-closed-sign.png | a hand-lettered "closed due to coronavirus" shop sign on lined paper, with its slashed e: , - / 0-6 8 9 C D P T W a b c e h i k l m n o p q r s t u v y |
 | pennsylvania-historical-markers.png | body text of two Pennsylvania historical markers in the same face (gold on navy): most glyphs from the McAllister family marker, B D I L P from the Mason–Dixon survey marker, scaled to a common cap height |
+| pupusas-sign.png | the hand-painted body text (not the title or prices) of a pupuseria menu board, white on blue: & . A B C E F G H I J K L M N O P R S T U W X Z (each the most typical of its occurrences, words scaled to one cap height on a sloped baseline) |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 
