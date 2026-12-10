@@ -85,6 +85,9 @@ def build(font_dirs, out, res, workers):
                 metas.append(style.to_json())
                 masks.append(m)
     np.save(os.path.join(out, "mask.npy"), np.stack(masks))
+    stale = os.path.join(out, "mask.with-smallcaps.npy")   # an earlier build's
+    if os.path.exists(stale):
+        os.remove(stale)
     with open(os.path.join(out, "meta.json"), "w") as f:
         json.dump({"res": res, "n": len(metas), "styles": metas}, f)
     print(f"wrote {len(metas)} styles to {out}", file=sys.stderr)
@@ -144,6 +147,10 @@ def unsmallcap(root, threshold=1.1):
     mpath = os.path.join(root, "mask.npy")
     backup = os.path.join(root, "mask.with-smallcaps.npy")
     mask = np.load(backup if os.path.exists(backup) else mpath)
+    if mask.shape[0] != len(styles):   # backup left by an earlier build of other fonts
+        mask = np.load(mpath)
+        if os.path.exists(backup):
+            os.remove(backup)
     if not os.path.exists(backup):
         np.save(backup, mask)
     glyphs = np.memmap(os.path.join(root, "glyphs.u8"), np.uint8, "r",
