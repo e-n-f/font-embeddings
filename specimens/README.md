@@ -29,6 +29,8 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | broadway-melody-1940.png | title lettering of the film Broadway Melody of 1940: B M a d e f l o r w y 0 1 4 9 ("of 1940", lettered smaller, scaled up and thinned to the same stroke weight) |
 | animal-litter-sign.png | small lettering of a "Remove Animal Litter" street sign, from a photo with the perspective corrected: $ ' , . 0 1 2 8 9 A B C D E F I J L M N O P R S T U V W X Y (each the most typical of its occurrences; 1 8 9 from a smaller line, scaled up and narrowed to the main lines' proportions) |
 | animal-litter-sign-headline.png | the large lettering of the same sign: A E I L M N O R T V (R from LITTER and M from REMOVE, the cleanest instances; the O's rust-streaked counter cleared to the rectangle it is) |
+| oh-mary-red-capitals.png | red capitals of an "Oh, Mary!" theater sign: A C D E F H I K L M N O R S T U Y (from three lines of different sizes, scaled to the largest; M O Y I only from the smallest) |
+| oh-mary-title.png | the black title lettering of the same sign: ! ' , A H M O R Y (' is one half of the closing curly quote) |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 
