@@ -37,6 +37,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | old-town-attention-sign.png | hand-lettered body text of an "Attention" sign in Old Town San Diego, from a photo with the perspective corrected: , . A B C D E F G H I K L M N O P R S T U V W Y (first paragraph only; each the most typical of up to seven clean occurrences, leaving out ones crossed by grass; the italic NO WAY left out) |
 | math-and-design.png | "Math & Design" sign lettering: & D M a e g h i n s t (double-storey a, binocular g) |
 | parking-stopping-signs.png | the condensed PARKING and STOPPING of two "No Parking" / "No Stopping" signs, from photos with the perspective corrected, scaled to one cap height: A G I K N O P R S T (the A's apex, under a bolt, rebuilt by extending its strokes; a drill hole in the G's stroke filled) |
+| arbuckle-lettering.png | hand-inked heavy Western (Tuscan-style) ARBUCKLE lettering: A B C E K L R U |
 | corner-anytime-sign.png | the wider CORNER ANYTIME of the same No Parking sign as parking-stopping-signs.png: A C E I M N O R T Y |
 | disabled-parking-sign.png | a condensed "Parking by disabled permit only / tow-away zone" sign: $ - 0 2 5 A B D E F G I K L M N O P R S T U W Y Z (each the most typical of its occurrences, lines scaled to one cap height; the O from ONLY, scratches across the F filled) |
 | hand-lettered-closed-sign.png | a hand-lettered "closed due to coronavirus" shop sign on lined paper, with its slashed e: , - / 0-6 8 9 C D P T W a b c e h i k l m n o p q r s t u v y |
