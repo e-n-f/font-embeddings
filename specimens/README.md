@@ -32,6 +32,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | oh-mary-red-capitals.png | red capitals of an "Oh, Mary!" theater sign: A C D E F H I K L M N O R S T U Y (from three lines of different sizes, scaled to the largest; M O Y I only from the smallest) |
 | oh-mary-title.png | the black title lettering of the same sign: ! ' , A H M O R Y (' is one half of the closing curly quote) |
 | trucks-sign-bold.png, trucks-sign-condensed.png, trucks-sign-wide.png | the three widths and weights of a "Trucks Prohibited Over 3/4 Ton" sign, from a photo with the perspective corrected: bold C K R S T U (TRUCKS), condensed B D E H I O P R T (PROHIBITED), wide E N O R T V and 3 4 (OVER TON; the fraction's numerals scaled up to cap height) |
+| no-stopping-sign.png | "No Stopping Any Time" sign, from a photo with the perspective corrected: A E G I M N O P S T Y (the E's scratched lower stem rebuilt from its clean parts; the reversed-out NO left out) |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 
