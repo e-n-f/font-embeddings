@@ -11,10 +11,11 @@ Two kinds of variable character:
               a  double-storey (primary) | single-storey
               g  single-storey (primary) | double-storey / binocular
               J  sits on the baseline    | descends below it
-  learned   Q, 1, $, @: K forms each, found by the model itself.  In training every
+  learned   Q, 1, $, @, y: K forms each, found by the model itself.  In training every
             form's slot draws the glyph and only the closest is trained (the others
             get a small share, so none is left unused); each slot thus specialises
-            in one kind of design (Q tails that cross the bowl, that hang below it, ...).
+            in one kind of design (Q tails that cross the bowl, that hang below it, ...;
+            y with a straight tail or a curved one).
 
 A head on z predicts which form a font uses.  The primary form of each character
 lives in the character's own slot (so earlier checkpoints keep their meaning), the
@@ -37,6 +38,7 @@ VARIANTS = {
     "1": 2,
     "$": 2,
     "@": 3,
+    "y": 2,
 }
 # add new characters at the end: an older checkpoint's slots and form-head rows are
 # then a prefix of the new ones, and FontVAE.load_compatible keeps them

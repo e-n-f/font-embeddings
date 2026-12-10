@@ -16,7 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .layout import N_GLYPHS
-from .forms import CHAR_SLOTS, FORM_SLOTS, N_FORM_LOGITS, N_SLOTS, VARIANT_CHARS, form_groups
+from .forms import CHAR_SLOTS, FORM_OFFSETS, FORM_SLOTS, N_FORM_LOGITS, N_SLOTS, VARIANT_CHARS, form_groups
 
 
 def gn(c):
@@ -122,9 +122,16 @@ class FontVAE(nn.Module):
         """Load a state dict, upgrading one with fewer form slots (or none): a new
         slot starts as a slightly perturbed copy of its character's primary slot
         (the perturbation lets learned forms drift apart), and a form head of the
-        wrong shape starts untrained.  Returns True if an upgrade was needed."""
+        wrong shape starts untrained.  Returns True if an upgrade was needed.
+        Sets self.fresh_forms: indices into VARIANT_CHARS whose forms the checkpoint
+        had not learned yet (their new slots and form-head rows are untrained)."""
         sd = dict(sd)
         old = False
+        n_rows = sd["glyph_emb_dec.weight"].shape[0]
+        n_logits = sd["form_head.weight"].shape[0] if "form_head.weight" in sd else 0
+        self.fresh_forms = [v for v, sl in enumerate(FORM_SLOTS)
+                            if n_rows <= N_GLYPHS or max(sl) >= n_rows
+                            or FORM_OFFSETS[v + 1] > n_logits]
         w = sd["glyph_emb_enc.weight"]
         if w.shape[0] != N_GLYPHS:       # per-form encoder slots (an earlier version)
             sd["glyph_emb_enc.weight"] = w[:N_GLYPHS]

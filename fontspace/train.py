@@ -319,7 +319,7 @@ def main():
             with warnings.catch_warnings():   # stepping before opt.step() is intended here
                 warnings.simplefilter("ignore")
                 sched.step()
-        print(f"resumed at step {step}" + (" (added form slots for " + VARIANT_CHARS + ")" if upgraded else ""))
+        print(f"resumed at step {step}" + (" (added form slots for " + "".join(VARIANT_CHARS[v] for v in model.fresh_forms) + ")" if upgraded and model.fresh_forms else ""))
     json.dump(vars(a), open(os.path.join(a.out, "args.json"), "w"), indent=1)
 
     rng = np.random.default_rng(step)

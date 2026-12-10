@@ -18,7 +18,7 @@ font .pt (its own decoder is then used for all decoding in that command).
 Model files come from --run (default: $FONTSPACE_RUN or runs/base).
 
 Some characters have several forms: a, g and J two each (double/single-storey a and
-g, baseline/descending J), and Q, 1, $ and @ forms the model found itself (numbered).
+g, baseline/descending J), and Q, 1, $, @ and y forms the model found itself (numbered).
 A font is drawn with the forms its specimen shows; otherwise the model predicts them.
 Override with  --form a=single --form g=double --form J=descending --form Q=2  on any
 command.
@@ -48,12 +48,15 @@ class Run:
         self.dev = pick_device(device)
         st = torch.load(os.path.join(path, "model.pt"), map_location=self.dev)
         self.model = FontVAE(**st["cfg"]).to(self.dev).eval()
-        if self.model.load_compatible(st["model"]):
-            print("note: this model predates the current form slots; it draws only the usual forms",
-                  file=sys.stderr)
-            self.forms_trained = False
-        else:
-            self.forms_trained = True
+        self.model.load_compatible(st["model"])
+        # per variable character: has this checkpoint learned its forms?  (A model from
+        # before a character was made variable draws only its usual form.)
+        self.forms_trained = np.ones(len(VARIANT_CHARS), bool)
+        self.forms_trained[self.model.fresh_forms] = False
+        if not self.forms_trained.all():
+            print("note: this model predates the forms of " +
+                  "".join(VARIANT_CHARS[v] for v in self.model.fresh_forms) +
+                  "; it draws only their usual form", file=sys.stderr)
         self.form_override = {}   # variant index -> form, from the font's own specimen
         self.cli_forms = {}       # ... and from --form, which wins
         self.base_dec = {k: v.detach().clone() for k, v in self.model.dec.state_dict().items()}
@@ -68,14 +71,14 @@ class Run:
         self.diff = None
 
     def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0):
-        from .diffusion import GlyphUNet
+        from .diffusion import GlyphUNet, upgrade_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
         if not os.path.exists(ck):
             sys.exit(f"no diffusion model at {ck}; train one with python -m fontspace.train_diffusion")
         st = torch.load(ck, map_location=self.dev)
         net = GlyphUNet(**st["cfg"]).to(self.dev).eval()
-        net.load_state_dict(st["ema"])
+        net.load_state_dict(upgrade_state(st["ema"]))
         self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed)
 
     def choose_forms(self, z):
@@ -84,7 +87,7 @@ class Run:
         with torch.no_grad():
             zt = torch.as_tensor(np.asarray(z, np.float32), device=self.dev)
             probs = [p.cpu().numpy() for p in self.model.predict_forms(zt)]
-        pick = [int(p.argmax()) if self.forms_trained else 0 for p in probs]
+        pick = [int(p.argmax()) if t else 0 for p, t in zip(probs, self.forms_trained)]
         for k, v in {**self.form_override, **self.cli_forms}.items():
             pick[k] = v
         return pick, probs
@@ -93,9 +96,8 @@ class Run:
     def match_forms(self, z, glyphs, mask):
         """{variant index: form} for the variable characters a specimen shows: the
         form whose slot, drawn from z, comes closest to the glyph."""
-        if not self.forms_trained:
-            return {}
         chars = np.flatnonzero(mask & (VARIANT_OF_CHAR >= 0))
+        chars = chars[self.forms_trained[VARIANT_OF_CHAR[chars]]]
         if not len(chars):
             return {}
         zt = torch.as_tensor(np.asarray(z, np.float32), device=self.dev)
@@ -592,7 +594,7 @@ def match_knobs(run, a, z, glyphs, mask):
 def cmd_decode(a, run):
     z = load_embedding(run, a.embedding)
     pick, probs = run.choose_forms(z)
-    if run.forms_trained:
+    if run.forms_trained.any():
         print(f"forms: {describe(pick, probs)}  (model's probability of each form drawn)", file=sys.stderr)
     glyphs = run.decode(z, a.cell, a.sharpen, forms=pick)
     img = compose_specimen(glyphs, None, a.cell)

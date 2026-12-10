@@ -25,7 +25,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .dataset import FontData
-from .diffusion import GlyphUNet, sample, vae_coarse
+from .diffusion import GlyphUNet, sample, upgrade_state, vae_coarse
 from .forms import N_SLOTS, from_slots, pick_forms, VARIANT_OF_CHAR
 from .layout import compose_specimen
 from .model import FontVAE
@@ -126,9 +126,11 @@ def main():
     ck = os.path.join(out, "model.pt")
     if a.resume and os.path.exists(ck):
         st = torch.load(ck, map_location=dev)
-        net.load_state_dict(st["model"])
-        ema.load_state_dict(st["ema"])
-        opt.load_state_dict(st["opt"])
+        grown = st["model"]["glyph_emb.weight"].shape[0] < N_SLOTS
+        net.load_state_dict(upgrade_state(st["model"]))
+        ema.load_state_dict(upgrade_state(st["ema"]))
+        if not grown:       # the optimizer's state no longer fits a grown embedding
+            opt.load_state_dict(st["opt"])
         step = st["step"]
         print(f"resumed at step {step}")
     json.dump(vars(a), open(os.path.join(out, "args.json"), "w"), indent=1)

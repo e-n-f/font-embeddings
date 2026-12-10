@@ -155,13 +155,14 @@ python -m fontspace.dataset smallcaps-sheet --data data64 --out smallcaps.png
 
 Some letters come in structurally different forms, and averaging them gives a ghost
 of each (a `g` with a faint second storey, a `Q` with a smear where its tail might go).
-So the decoder has a slot for each form (103 slots for 94 characters), and a small
+So the decoder has a slot for each form (104 slots for 94 characters), and a small
 head predicts from `z` which form a font uses:
 
 - `a` (double- or single-storey), `g` (single- or double-storey) and `J` (on the
   baseline or descending) are labelled by rule. The labels are computed the first time
   training loads the data and cached in `data64/forms.npy`.
-- `Q` and `@` (three forms each), `1` and `$` (two each) are learned. Training draws the glyph in
+- `Q` and `@` (three forms each), `1`, `$` and `y` (two each; for `y`, perhaps a straight
+  tail and a curved one) are learned. Training draws the glyph in
   every form and trains only the closest, so that each slot can specialise in one kind
   of design (for Q, perhaps tails that cross the bowl and tails that hang below it). The forms
   that lose get a small share of the loss (`--share`, default 0.05), so none goes
@@ -175,7 +176,10 @@ python -m fontspace.dataset forms-sheet --data data64 --out forms.png
 
 A checkpoint from before this change is upgraded when resumed: each new slot starts
 as a slightly perturbed copy of its letter's usual slot (slots it already has are kept), and the optimizer restarts
-with a short warm-up. The diffusion renderer must be trained again after that.
+with a short warm-up. Until then, a character whose forms the checkpoint has not learned yet
+(`y`, for models from before it had two) is drawn in its usual form only. The diffusion
+renderer must be trained again after that; an older one still loads, drawing the new forms
+like the usual one.
 
 ```bash
 python -m fontspace.train --data data64 --out runs/base
@@ -254,7 +258,7 @@ python -m fontspace --form a=single --form g=double decode geneva_few.npz -o out
 ```
 
 The form names are `a=double|single`, `g=single|double`, `J=baseline|descending`,
-`Q=1|2|3`, `1=1|2`, `$=1|2` and `@=1|2|3`. The learned forms are numbered in no particular order;
+`Q=1|2|3`, `1=1|2`, `$=1|2`, `@=1|2|3` and `y=1|2`. The learned forms are numbered in no particular order;
 try each to see what it is.
 
 Find the library fonts closest to a font (a specimen image, `.npz`, `.pt` or `lib:NAME`).

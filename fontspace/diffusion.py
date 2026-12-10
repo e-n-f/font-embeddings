@@ -21,7 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .forms import N_SLOTS
+from .forms import FORM_SLOTS, N_SLOTS
 
 
 def gn(c):
@@ -113,6 +113,21 @@ class GlyphUNet(nn.Module):
             h = b2(b1(torch.cat([h, hs.pop()], 1), c), c)
             h = unpool(h)
         return self.out(h)
+
+
+def upgrade_state(sd):
+    """A state dict from before some form slots existed: each missing slot's glyph
+    embedding starts as a copy of its character's usual slot (until retrained, that
+    form is drawn like the usual one, which is what the VAE also draws for it)."""
+    w = sd.get("glyph_emb.weight")
+    if w is None or w.shape[0] >= N_SLOTS:
+        return sd
+    rows = list(w)
+    for sl in FORM_SLOTS:
+        for slot in sl[1:]:
+            if slot >= len(rows):
+                rows.append(w[sl[0]])
+    return {**sd, "glyph_emb.weight": torch.stack(rows)}
 
 
 def vae_coarse(vae, z, gids, res):
