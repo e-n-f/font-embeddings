@@ -78,12 +78,25 @@ def release_cache(dev):
         torch.cuda.empty_cache()
 
 
-def sample_subsets(mask, rng, min_k=1, p_all=0.15, max_k=None):
-    """mask [B, G] bool -> observed bool [B, G]; sizes log-uniform in [min_k, min(max_k, n_present)]."""
+CAPS = np.array([CHAR_INDEX[c] for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"])
+SMALL = np.array([CHAR_INDEX[c] for c in "abcdefghijklmnopqrstuvwxyz"])
+
+
+def sample_subsets(mask, rng, min_k=1, p_all=0.15, max_k=None, p_case=0.0):
+    """mask [B, G] bool -> observed bool [B, G]; sizes log-uniform in [min_k, min(max_k, n_present)].
+    With probability p_case a font that has both cases shows only its capitals, or only its
+    lowercase (and maybe some digits and punctuation), so that the decoder learns to carry
+    a style from one case to the other, as a specimen of capitals alone asks of it."""
     B, G = mask.shape
     obs = np.zeros_like(mask)
     for b in range(B):
         present = np.flatnonzero(mask[b])
+        if (p_case and rng.random() < p_case and mask[b, CAPS].sum() >= 8
+                and mask[b, SMALL].sum() >= 8):
+            hide = SMALL if rng.random() < 0.5 else CAPS
+            m = mask[b].copy()
+            m[hide] = False
+            present = np.flatnonzero(m)
         n = len(present) if max_k is None else min(len(present), max_k)
         if rng.random() < p_all:
             k = n
@@ -264,6 +277,9 @@ def main():
     p.add_argument("--form-w", type=float, default=5.0, help="form prediction weight")
     p.add_argument("--share", type=float, default=0.05,
                    help="share of the loss for a learned character's forms that did not win")
+    p.add_argument("--p-case", type=float, default=0.25,
+                   help="share of training subsets that show one case only (capitals or lowercase), "
+                        "to teach carrying a style across cases")
     p.add_argument("--lin-batch", type=int, default=4)
     p.add_argument("--device", default=None)
     p.add_argument("--log-every", type=int, default=100)
@@ -320,7 +336,7 @@ def main():
         g_np, m_np = data.batch(idx)
         t_data = time.time() - ts
         g = torch.from_numpy(g_np).to(dev)
-        obs = sample_subsets(m_np, rng)
+        obs = sample_subsets(m_np, rng, p_case=a.p_case)
         obs2 = sample_subsets(m_np, rng, min_k=8, max_k=16, p_all=0.0)
         fi, gi = sample_targets(m_np, obs, rng, a.targets)
 
@@ -402,6 +418,11 @@ def main():
     dirs = compute_directions(model, data, dev, out_dir=a.out)
     np.savez(os.path.join(a.out, "attributes.npz"), **dirs)
     print("attribute directions:", {k: round(float(np.linalg.norm(v)), 2) for k, v in dirs.items()})
+    from . import knobs
+    keep = np.flatnonzero(data.mask.sum(1) >= 16)
+    k, r2 = knobs.fit(data, np.load(os.path.join(a.out, "library.npz"))["z"], keep)
+    knobs.save(os.path.join(a.out, "knobs.npz"), k)
+    print("knob directions:", {k: round(float(v), 2) for k, v in zip(knobs.KNOBS, r2)})
 
 
 if __name__ == "__main__":

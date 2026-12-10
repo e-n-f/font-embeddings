@@ -123,9 +123,15 @@ def main():
     st = torch.load(os.path.join(a.run, "model.pt"), map_location=dev)
     model = FontVAE(**st["cfg"]).to(dev)
     model.load_compatible(st["model"])
-    dirs = compute_directions(model, FontData(a.data), dev, out_dir=a.run)
+    data = FontData(a.data)
+    dirs = compute_directions(model, data, dev, out_dir=a.run)
     np.savez(os.path.join(a.run, "attributes.npz"), **dirs)
     print(f"wrote {a.run}/attributes.npz and library.npz (checkpoint step {st['step']})")
+    from . import knobs
+    keep = np.flatnonzero(data.mask.sum(1) >= 16)
+    k, r2 = knobs.fit(data, np.load(os.path.join(a.run, "library.npz"))["z"], keep)
+    knobs.save(os.path.join(a.run, "knobs.npz"), k)
+    print("wrote knobs.npz (" + ", ".join(f"{k} r2={v:.2f}" for k, v in zip(knobs.KNOBS, r2)) + ")")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 from .forms import VARIANT_CHARS, VARIANT_OF_CHAR, char_slots, describe, parse_form_overrides
+from .knobs import KNOBS
 from .layout import CHAR_INDEX, N_GLYPHS, SPECIMEN_CELL, compose_specimen, slice_specimen
 from .model import FontVAE
 
@@ -62,6 +63,8 @@ class Run:
         self.attrs = dict(np.load(ap)) if os.path.exists(ap) else {}
         lp = os.path.join(path, "library.npz")
         self.library = dict(np.load(lp)) if os.path.exists(lp) else None
+        from .knobs import load as load_knobs
+        self.knobs = load_knobs(path)
         self.diff = None
 
     def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0):
@@ -326,7 +329,7 @@ class Run:
         return self.library["z"][hits[0]]
 
 
-def load_embedding(run, spec, chars=None, refine=0):
+def load_embedding(run, spec, chars=None, refine=0, adjust=None):
     """Accepts .npz embedding, lib:NAME, or a canonical specimen image."""
     if spec.startswith("lib:"):
         return run.lookup(spec[4:])
@@ -355,6 +358,8 @@ def load_embedding(run, spec, chars=None, refine=0):
     if not mask.any():
         sys.exit(f"{spec}: no usable glyphs")
     z = run.encode(glyphs, mask)[0]
+    if adjust is not None:      # e.g. --match, before refining (which fits the shown glyphs only)
+        z = adjust(z, glyphs, mask)
     if refine:
         z = run.refine(z, glyphs, mask, steps=refine)
     run.form_override = run.match_forms(z, glyphs, mask)
@@ -530,7 +535,8 @@ def cmd_extract(a):
 
 
 def cmd_encode(a, run):
-    z = load_embedding(run, a.specimen, a.chars, a.refine)
+    z = load_embedding(run, a.specimen, a.chars, a.refine,
+                       adjust=lambda z, g, m: match_knobs(run, a, z, g, m))
     forms = np.full(len(VARIANT_CHARS), -1, np.int8)
     for k, v in run.form_override.items():
         forms[k] = v
@@ -552,6 +558,7 @@ def cmd_finetune(a, run):
                 keep[CHAR_INDEX[c]] = True
         holdout |= ~keep
     z = z_enc = run.encode(glyphs, mask & ~holdout)[0]
+    z = z_enc = match_knobs(run, a, z, glyphs, mask & ~holdout)
     if a.refine:
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
     # the forms it is fitted in, all saved so that decoding draws the slots that were
@@ -566,6 +573,20 @@ def cmd_finetune(a, run):
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
+
+
+def match_knobs(run, a, z, glyphs, mask):
+    """--match: move z so the characters the specimen lacks get its contrast, weight, width."""
+    if not getattr(a, "match", None):
+        return z
+    if run.knobs is None:
+        sys.exit(f"--match needs {run.path}/knobs.npz: python -m fontspace.knobs --run {run.path} --data DATA")
+    from .knobs import match
+    which = KNOBS if a.match == "all" else tuple(a.match.split(","))   # default contrast,weight
+    bad = [k for k in which if k not in KNOBS]
+    if bad:
+        sys.exit(f"--match: unknown {', '.join(bad)}; known: {', '.join(KNOBS)}")
+    return match(run, z, glyphs, mask, run.knobs, which)
 
 
 def cmd_decode(a, run):
@@ -584,6 +605,8 @@ def cmd_decode(a, run):
 def _direction(run, name):
     if name in run.attrs:
         return run.attrs[name]
+    if run.knobs is not None and name in KNOBS:   # one unit: one standard deviation of the score
+        return run.knobs["dirs"][KNOBS.index(name)]
     sys.exit(f"unknown attribute {name!r}; known: {', '.join(sorted(run.attrs))}")
 
 
@@ -711,6 +734,9 @@ def main(argv=None):
     s.add_argument("--chars", help="only use these glyphs from the specimen")
     s.add_argument("--refine", type=int, default=0, metavar="STEPS",
                    help="then fit z to the observed glyphs by gradient descent (try 300)")
+    s.add_argument("--match", nargs="?", const="contrast,weight", metavar="KNOBS",
+                   help="give the glyphs the specimen lacks its measured contrast and weight "
+                        "('all' adds width; or list them, e.g. contrast); needs knobs.npz")
 
     for name in ("decode", "interp"):
         s = sub.add_parser(name)
@@ -750,6 +776,9 @@ def main(argv=None):
                         "holds on to faint strokes (a 4's diagonal), and to hedged ones too (a foot "
                         "on r); higher lets both go.  The default keeps letters whole; try 0.5 if a "
                         "plain font's lowercase grows feet or serifs (default 0.35)")
+    s.add_argument("--match", nargs="?", const="contrast,weight", metavar="KNOBS",
+                   help="give the glyphs the specimen lacks its measured contrast and weight "
+                        "('all' adds width; or list them, e.g. contrast); needs knobs.npz")
     s.add_argument("--refine", type=int, default=300)
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
     s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")

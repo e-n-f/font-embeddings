@@ -200,6 +200,11 @@ them from the latest checkpoint with:
 python -m fontspace.attributes --run runs/base --data data64
 ```
 
+A quarter of the training subsets (`--p-case 0.25`) show one case only: a font's
+capitals without its lowercase, or the reverse. This teaches the decoder to carry contrast,
+serifs and so on from one case to the other, which a specimen of capitals alone needs.
+It applies to a resumed run as well.
+
 Trying it quickly before a full run: `--res 32` data and `--base 16` learn recognisable
 fonts in a few thousand steps, even on a CPU.
 
@@ -273,6 +278,25 @@ python -m fontspace edit geneva.npz --add bold=1 --add italic=0.7 -o geneva_bi.n
 ```bash
 python -m fontspace attrs
 ```
+
+Three knobs are measured from the glyphs rather than taken from the font's tags:
+`contrast` (how much stroke widths vary within a letter), `weight` (median stroke width)
+and `width`. One unit is one standard deviation across the training fonts, so
+`edit --add contrast=1` works like the attributes above. Their directions are fitted at
+the end of training, or by `attributes`, into `knobs.npz`. To fit them alone:
+
+```bash
+python -m fontspace.knobs --run runs/base --data data64
+```
+
+`encode --match` and `finetune --match` measure the specimen's glyphs, then move z
+until the decoder draws the letters the specimen lacks with the same contrast and
+weight. For example, the lowercase of a specimen of capitals alone. `--match all`
+also matches width, and `--match contrast` matches contrast only. On training fonts
+encoded from their capitals, this brings the lowercase's contrast and weight about a
+quarter closer to the real lowercase's. It cannot invent contrast the decoder has never
+drawn on that kind of letter, though: for the Brandes sign it finds no move that helps.
+Training with `--p-case` (below) attacks that directly.
 
 Averaging and interpolation; `lib:` names come from `python -m fontspace library --search NAME`:
 
