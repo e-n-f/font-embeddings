@@ -28,4 +28,5 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 
 `finetune` notes: plain fonts whose lowercase grows feet or serifs (Series D) do better with
-`--keep-sure 0.5`.
+`--keep-sure 0.5`. Broadway Melody's B and M are title swashes: finetune with `--holdout BM`, or every
+capital gets a looped stroke superimposed on its plain form.
