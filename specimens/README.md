@@ -37,6 +37,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | math-and-design.png | "Math & Design" sign lettering: & D M a e g h i n s t (double-storey a, binocular g) |
 | parking-stopping-signs.png | the condensed PARKING and STOPPING of two "No Parking" / "No Stopping" signs, from photos with the perspective corrected, scaled to one cap height: A G I K N O P R S T (the A's apex, under a bolt, rebuilt by extending its strokes; a drill hole in the G's stroke filled) |
 | corner-anytime-sign.png | the wider CORNER ANYTIME of the same No Parking sign as parking-stopping-signs.png: A C E I M N O R T Y |
+| hand-lettered-closed-sign.png | a hand-lettered "closed due to coronavirus" shop sign on lined paper, with its slashed e: , - / 0-6 8 9 C D P T W a b c e h i k l m n o p q r s t u v y |
 | pennsylvania-historical-markers.png | body text of two Pennsylvania historical markers in the same face (gold on navy): most glyphs from the McAllister family marker, B D I L P from the Mason–Dixon survey marker, scaled to a common cap height |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
