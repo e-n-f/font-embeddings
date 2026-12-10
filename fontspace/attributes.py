@@ -24,8 +24,15 @@ import torch
 @torch.no_grad()
 def embed_all(model, data, dev, batch=16):
     model.eval()
-    out = []
+    import sys
+    import time
+    out, t0 = [], time.time()
+    print(f"encoding {len(data)} styles", file=sys.stderr)
     for s in range(0, len(data), batch):
+        if s and s % (batch * 50) == 0:
+            done = s / len(data)
+            print(f"  {s}/{len(data)}, about {(time.time() - t0) * (1 - done) / done / 60:.0f} min left",
+                  file=sys.stderr)
         idx = np.arange(s, min(s + batch, len(data)))
         g, m = data.batch(idx)
         mu, _ = model.encode(torch.from_numpy(g).to(dev), torch.from_numpy(m).to(dev))
