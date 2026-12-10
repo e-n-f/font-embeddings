@@ -34,6 +34,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | trucks-sign-bold.png, trucks-sign-condensed.png, trucks-sign-wide.png | the three widths and weights of a "Trucks Prohibited Over 3/4 Ton" sign, from a photo with the perspective corrected: bold C K R S T U (TRUCKS), condensed B D E H I O P R T (PROHIBITED), wide E N O R T V and 3 4 (OVER TON; the fraction's numerals scaled up to cap height) |
 | no-stopping-sign.png | "No Stopping Any Time" sign, from a photo with the perspective corrected: A E G I M N O P S T Y (the E's scratched lower stem rebuilt from its clean parts; the reversed-out NO left out) |
 | old-town-attention-sign.png | hand-lettered body text of an "Attention" sign in Old Town San Diego, from a photo with the perspective corrected: , . A B C D E F G H I K L M N O P R S T U V W Y (first paragraph only; each the most typical of up to seven clean occurrences, leaving out ones crossed by grass; the italic NO WAY left out) |
+| math-and-design.png | "Math & Design" sign lettering: & D M a e g h i n s t (double-storey a, binocular g) |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 
