@@ -27,6 +27,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | palatino-book-page.png | a Palatino variant, from a photographed book page: 42 characters (straightened lines; each glyph the most typical of its occurrences) |
 | brandes-printing.png | Brandes Printing Co. building sign: A B C D E G I N O P R S T . |
 | broadway-melody-1940.png | title lettering of the film Broadway Melody of 1940: B M a d e f l o r w y 0 1 4 9 ("of 1940", lettered smaller, scaled up and thinned to the same stroke weight) |
+| animal-litter-sign.png | small lettering of a "Remove Animal Litter" street sign, from a photo with the perspective corrected: $ ' , . 0 1 2 8 9 A B C D E F I J L M N O P R S T U V W X Y (each the most typical of its occurrences; 1 8 9 from a smaller line, scaled up and narrowed to the main lines' proportions) |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 
