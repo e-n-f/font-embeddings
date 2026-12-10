@@ -36,6 +36,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | old-town-attention-sign.png | hand-lettered body text of an "Attention" sign in Old Town San Diego, from a photo with the perspective corrected: , . A B C D E F G H I K L M N O P R S T U V W Y (first paragraph only; each the most typical of up to seven clean occurrences, leaving out ones crossed by grass; the italic NO WAY left out) |
 | math-and-design.png | "Math & Design" sign lettering: & D M a e g h i n s t (double-storey a, binocular g) |
 | parking-stopping-signs.png | the condensed PARKING and STOPPING of two "No Parking" / "No Stopping" signs, from photos with the perspective corrected, scaled to one cap height: A G I K N O P R S T (the A's apex, under a bolt, rebuilt by extending its strokes; a drill hole in the G's stroke filled) |
+| corner-anytime-sign.png | the wider CORNER ANYTIME of the same No Parking sign as parking-stopping-signs.png: A C E I M N O R T Y |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 
