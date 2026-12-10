@@ -10,6 +10,7 @@
   interp    a.npz b.npz -o strip.png [--steps 7]     visual interpolation
   attrs                                               list attribute directions
   library   [--search NAME]                           list training-set fonts usable as  lib:NAME
+  nearest   FONT [-n 10] [--other-families] [-o PNG]  library fonts closest to FONT
 
 Anywhere an embedding file is expected you can also give  lib:"Family w700"  to use a
 training-set style, a canonical specimen .png (encoded on the fly), or a fine-tuned
@@ -651,6 +652,39 @@ def cmd_library(a, run):
             print(l)
 
 
+def cmd_nearest(a, run):
+    if run.library is None:
+        sys.exit("this run has no library.npz (it is written at the end of training)")
+    z = load_font(run, a.embedding)[0] if a.embedding.endswith(".pt") else load_embedding(run, a.embedding)
+    lib, labels = run.library["z"], list(run.library["labels"])
+    d = np.linalg.norm(lib - np.asarray(z, np.float32)[None], axis=1)
+    order = np.argsort(d)
+    if a.other_families:   # one style per family, and none of the query's own (lib:NAME)
+        own = run.lookup(a.embedding[4:]) if a.embedding.startswith("lib:") else None
+        fam = lambda l: l.rsplit(" w", 1)[0]
+        seen, keep = set(), []
+        if own is not None:
+            seen.add(fam(labels[int(np.argmin(np.linalg.norm(lib - own[None], axis=1)))]))
+        for i in order:
+            f = fam(labels[i])
+            if f not in seen:
+                seen.add(f)
+                keep.append(i)
+        order = np.array(keep)
+    order = order[:a.n]
+    typical = np.median(np.linalg.norm(lib - lib.mean(0)[None], axis=1))
+    for i in order:
+        print(f"{d[i] / typical:6.3f}  lib:{labels[i]}")
+    if a.out:
+        run.form_override = {}
+        lines = []
+        for i in order:
+            g = run.decode(lib[i], a.cell)
+            lines.append(text_image(g, a.text, a.cell))
+        stack(lines, pad=a.cell // 4).save(a.out)
+        print(f"wrote {a.out}", file=sys.stderr)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="fontspace", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -730,6 +764,15 @@ def main(argv=None):
 
     sub.add_parser("attrs")
     s = sub.add_parser("library"); s.add_argument("--search")
+
+    s = sub.add_parser("nearest", help="library fonts closest to a font (.npz, .pt, specimen image or lib:NAME)")
+    s.add_argument("embedding")
+    s.add_argument("-n", type=int, default=10)
+    s.add_argument("--other-families", action="store_true",
+                   help="only the closest style of each family, and not the font's own family")
+    s.add_argument("-o", "--out", help="also draw a line of text in each, with the shared decoder")
+    s.add_argument("--text", default="Hamburgefonts")
+    s.add_argument("--cell", type=int, default=SPECIMEN_CELL)
 
     a = p.parse_args(argv)
     if a.cmd == "specimen":

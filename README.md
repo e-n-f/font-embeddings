@@ -252,6 +252,18 @@ The form names are `a=double|single`, `g=single|double`, `J=baseline|descending`
 `Q=1|2|3`, `1=1|2`, `$=1|2` and `@=1|2|3`. The learned forms are numbered in no particular order;
 try each to see what it is.
 
+Find the library fonts closest to a font (a specimen image, `.npz`, `.pt` or `lib:NAME`).
+Distances are relative to the library's typical distance from the average font:
+
+```bash
+python -m fontspace nearest hit-parade.png --other-families -n 10 -o nearest.png
+```
+
+`--other-families` keeps only the closest style of each family. `-o` sets a line of text
+in each match, in the order listed. A `.pt` file's `z` is fitted along with its own decoder
+and usually ends far from every library font (distances near 2), so search with its
+specimen image instead.
+
 Arithmetic:
 
 ```bash
