@@ -103,10 +103,15 @@ def fit(data, library_z, keep, n_fonts=4000, seed=0):
     common = [c for c in np.unique(cats) if (cats == c).sum() >= 30]
     C = np.stack([(cats == c).astype(float) for c in common], 1) if common else np.zeros((len(Z), 0))
     D = directions(Z, S, C)
-    # how much of each score z explains, for the record (ridge regression z -> score)
-    Zc, Sc = Z - Z.mean(0), S - S.mean(0)
-    W = np.linalg.solve(Zc.T @ Zc + 1e-2 * len(Z) * np.eye(Z.shape[1]), Zc.T @ Sc)
-    r2 = 1 - ((Sc - Zc @ W) ** 2).sum(0) / (Sc ** 2).sum(0)
+    if not np.isfinite(D).all():
+        raise ValueError("knob directions came out non-finite")
+    # how much of each score z explains, for the record (ridge regression z -> score).
+    # errstate: Apple's Accelerate BLAS, which numpy uses on macOS, raises spurious
+    # divide-by-zero/overflow flags in matmul even when the results are fine.
+    Zc, Sc = (Z - Z.mean(0)).astype(np.float64), S - S.mean(0)
+    with np.errstate(all="ignore"):
+        W = np.linalg.solve(Zc.T @ Zc + 1e-2 * len(Z) * np.eye(Z.shape[1]), Zc.T @ Sc)
+        r2 = 1 - ((Sc - Zc @ W) ** 2).sum(0) / (Sc ** 2).sum(0)
     # the fonts' z, scores and categories are kept too, so that match() can fit directions
     # among the fonts near a specimen, where the global ones may hardly move the drawing
     return {"stats": stats, "dirs": D, "z": Z.astype(np.float32), "scores": S.astype(np.float32),
