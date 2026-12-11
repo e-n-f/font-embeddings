@@ -48,6 +48,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | san-francisco-park-at-90-degrees.png | two photos of the classic white-on-green San Francisco PARK AT 90 DEGREES sign: 0 9 A D E G K P R S T (each the most typical of its occurrences, every word scaled to one cap height) |
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
+| with-the-beatles.png | the lowercase title and stereo/mono labels of the With the Beatles LP cover: a b e h i l m n o r s t w (m and n from the mono pressing's smaller label, the rest from the stereo one; each the most typical of its occurrences, every word scaled to one height, the caps assumed a little below the ascenders) |
 
 `finetune` notes: plain fonts whose lowercase grows feet or serifs (Series D) do better with
 `--keep-sure 0.5`. Broadway Melody's B and M are title swashes: finetune with `--holdout BM`, or every
