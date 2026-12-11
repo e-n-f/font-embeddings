@@ -201,7 +201,7 @@ def main():
     import argparse
     import torch
     from .attributes import embed_all
-    from .dataset import FontData
+    from .dataset import FontData, run_excludes_mono
     from .model import FontVAE
     from .train import pick_device
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -210,8 +210,8 @@ def main():
     p.add_argument("--device")
     p.add_argument("--fonts", type=int, default=4000, help="training fonts to fit on")
     a = p.parse_args()
-    data = FontData(a.data)
-    keep = np.flatnonzero(data.mask.sum(1) >= 16)    # the library's rows (attributes.py)
+    data = FontData(a.data, exclude_mono=run_excludes_mono(a.run))
+    keep = data.library_idx    # the library's rows (attributes.py)
     lp = os.path.join(a.run, "library.npz")
     lib = np.load(lp) if os.path.exists(lp) else None
     if lib is not None and len(lib["z"]) == len(keep):

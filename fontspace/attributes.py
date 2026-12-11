@@ -10,7 +10,8 @@
                 SC families' lowercase slots hold small capitals.  Subtracting it repairs
                 lowercase that drifts towards small capitals when only capitals are seen.
     serif, sans_serif, display, handwriting, monospace = category mean - overall mean
-                (Google Fonts METADATA categories; unpaired, so cruder)
+                (Google Fonts METADATA categories; unpaired, so cruder; monospace takes
+                every monospaced font, also those found by their advance widths)
 """
 from __future__ import annotations
 
@@ -97,10 +98,17 @@ def compute_directions(model, data, dev, out_dir=None):
         if len(ii) >= 10:
             dirs[c] = Z[ii].mean(0) - mean
             counts[c] = len(ii)
+    # monospace from every monospaced font found (by category or by equal advance widths),
+    # not only the ones Google Fonts' metadata calls MONOSPACE
+    mono = np.flatnonzero(data.monospaced()[keep])
+    if len(mono) >= 10:
+        dirs["monospace"] = Z[mono].mean(0) - mean
+        counts["monospace"] = len(mono)
     print("attribute pair counts:", counts)
-    if out_dir:
-        np.savez(os.path.join(out_dir, "library.npz"), z=Z,
-                 labels=np.array([s.label for s in S]))
+    if out_dir:   # the library holds what training saw (no monospaced fonts with --no-monospace)
+        lib = np.isin(keep, data.library_idx)
+        np.savez(os.path.join(out_dir, "library.npz"), z=Z[lib],
+                 labels=np.array([s.label for s, l in zip(S, lib) if l]))
     return dirs
 
 
@@ -111,7 +119,7 @@ def main():
     e.g. after stopping training early.
     """
     import argparse
-    from .dataset import FontData
+    from .dataset import FontData, run_excludes_mono
     from .model import FontVAE
     from .train import pick_device
     p = argparse.ArgumentParser(description=main.__doc__)
@@ -123,13 +131,12 @@ def main():
     st = torch.load(os.path.join(a.run, "model.pt"), map_location=dev)
     model = FontVAE(**st["cfg"]).to(dev)
     model.load_compatible(st["model"])
-    data = FontData(a.data)
+    data = FontData(a.data, exclude_mono=run_excludes_mono(a.run))
     dirs = compute_directions(model, data, dev, out_dir=a.run)
     np.savez(os.path.join(a.run, "attributes.npz"), **dirs)
     print(f"wrote {a.run}/attributes.npz and library.npz (checkpoint step {st['step']})")
     from . import knobs
-    keep = np.flatnonzero(data.mask.sum(1) >= 16)
-    k, r2 = knobs.fit(data, np.load(os.path.join(a.run, "library.npz"))["z"], keep)
+    k, r2 = knobs.fit(data, np.load(os.path.join(a.run, "library.npz"))["z"], data.library_idx)
     knobs.save(os.path.join(a.run, "knobs.npz"), k)
     print("wrote knobs.npz (" + ", ".join(f"{k} r2={v:.2f}" for k, v in zip(knobs.KNOBS, r2)) + ")")
 

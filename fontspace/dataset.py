@@ -12,6 +12,9 @@ model never learns "lowercase may look like the capitals".  Caps-only and
 unicase fonts are recognised by their lowercase having no ascenders.  build does this
 automatically; run it by hand on a dataset built before it existed.  The
 original mask is kept as mask.with-smallcaps.npy.
+
+FontData(root, exclude_mono=True) leaves monospaced fonts out of training and of
+the library (see is_monospaced); `train --no-monospace` uses it.
 """
 from __future__ import annotations
 
@@ -274,11 +277,45 @@ def forms_sheet(root, out, per_row=24, rows=2, seed=0):
     print(f"wrote {out}", file=sys.stderr)
 
 
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def is_monospaced(style):
+    """Google Fonts calls it MONOSPACE, or all its letters have one advance width.
+
+    Monospaced designs bend their letters to fill one width (slab-serifed i, l and r,
+    narrow m and w, wide f and t), and the cells keep no spacing to tell them apart.
+    None when the font file cannot be read (only the category is known then).
+    """
+    if style.category.upper() == "MONOSPACE":
+        return True
+    try:
+        from fontTools.ttLib import TTCollection, TTFont
+        if style.path.lower().endswith((".ttc", ".otc")):
+            tt = TTCollection(style.path, lazy=True).fonts[style.face]
+        else:
+            tt = TTFont(style.path, lazy=True)
+        cmap, hm = tt.getBestCmap() or {}, tt["hmtx"].metrics
+        widths = {hm[cmap[ord(c)]][0] for c in LETTERS if ord(c) in cmap and cmap[ord(c)] in hm}
+        return len(widths) == 1
+    except Exception:
+        return None
+
+
+def run_excludes_mono(run):
+    """Whether the run was trained with --no-monospace (from its args.json)."""
+    try:
+        return bool(json.load(open(os.path.join(run, "args.json"))).get("no_monospace"))
+    except (OSError, ValueError):
+        return False
+
+
 class FontData:
     """Memory-mapped dataset with family-level train/val split and attribute groups."""
 
-    def __init__(self, root, val_frac=0.03, seed=0):
+    def __init__(self, root, val_frac=0.03, seed=0, exclude_mono=False):
         meta = json.load(open(os.path.join(root, "meta.json")))
+        self.root = root
         self.res = meta["res"]
         self.styles = [Style(**s) for s in meta["styles"]]
         n = len(self.styles)
@@ -289,6 +326,11 @@ class FontData:
         from .forms import labels_for_variants
         self.form_labels = labels_for_variants(self.forms)   # [n, len(VARIANT_CHARS)], -1: unknown
         usable = self.mask.sum(1) >= 16   # placeholder fonts are masked out entirely
+        self.exclude_mono = exclude_mono
+        if exclude_mono:
+            usable = usable & ~self.monospaced()
+        # the library's rows (attributes.py, knobs.py): what training sees, val included
+        self.library_idx = np.flatnonzero(usable)
         fams = sorted({s.family for s, u in zip(self.styles, usable) if u})
         rng = np.random.default_rng(seed)
         val_fams = set(rng.choice(fams, max(1, int(len(fams) * val_frac)), replace=False)) \
@@ -317,6 +359,34 @@ class FontData:
                         self.triples.append((g[ws[ia]], g[mid], g[ws[ic]]))
         self.triples = np.array(self.triples, int).reshape(-1, 3)
         self.groups = groups
+
+    def monospaced(self):
+        """[n] bool, is_monospaced for each style (cached in mono.npy)."""
+        if getattr(self, "_mono", None) is not None:
+            return self._mono
+        path = os.path.join(self.root, "mono.npy")
+        key = hashlib.sha1("\n".join(f"{s.path}#{s.face}" for s in self.styles).encode()).hexdigest()
+        if os.path.exists(path) and os.path.exists(path + ".key") and open(path + ".key").read() == key:
+            self._mono = np.load(path)
+            return self._mono
+        found, unread = {}, 0
+        for s in self.styles:
+            k = (s.path, s.face)
+            if k not in found:
+                found[k] = is_monospaced(s)
+                unread += found[k] is None
+        self._mono = np.array([bool(found[(s.path, s.face)]) for s in self.styles])
+        n_fam = len({s.family for s, m in zip(self.styles, self._mono) if m})
+        print(f"{self._mono.sum()} monospaced styles in {n_fam} families"
+              + (f" ({unread} font files unreadable: judged by category alone)" if unread else ""),
+              file=sys.stderr)
+        if not unread:   # a guess from the category alone is not worth keeping
+            try:
+                np.save(path, self._mono)
+                open(path + ".key", "w").write(key)
+            except OSError:
+                pass
+        return self._mono
 
     def _forms(self, root):
         """Classify each font's a, g, J (cached in forms.npy, keyed by the mask it was made from)."""
