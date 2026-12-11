@@ -289,14 +289,22 @@ def is_monospaced(style):
     """
     if style.category.upper() == "MONOSPACE":
         return True
+    import logging
+    from fontTools.ttLib import TTCollection, TTFont
+    logging.getLogger("fontTools").setLevel(logging.ERROR)   # odd but harmless tables
     try:
-        from fontTools.ttLib import TTCollection, TTFont
+        # opened whole and closed at once: a lazily read font keeps its file open, and
+        # thousands of them run out of file handles
         if style.path.lower().endswith((".ttc", ".otc")):
-            tt = TTCollection(style.path, lazy=True).fonts[style.face]
+            coll = TTCollection(style.path)
+            tt = coll.fonts[style.face]
         else:
-            tt = TTFont(style.path, lazy=True)
-        cmap, hm = tt.getBestCmap() or {}, tt["hmtx"].metrics
-        widths = {hm[cmap[ord(c)]][0] for c in LETTERS if ord(c) in cmap and cmap[ord(c)] in hm}
+            coll = tt = TTFont(style.path)
+        try:
+            cmap, hm = tt.getBestCmap() or {}, tt["hmtx"].metrics
+            widths = {hm[cmap[ord(c)]][0] for c in LETTERS if ord(c) in cmap and cmap[ord(c)] in hm}
+        finally:
+            coll.close()
         return len(widths) == 1
     except Exception:
         return None
