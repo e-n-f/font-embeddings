@@ -24,7 +24,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from .dataset import FontData
+from .dataset import FontData, run_excludes_mono
 from .diffusion import GlyphUNet, sample, upgrade_state, vae_coarse
 from .forms import N_SLOTS, from_slots, pick_forms, VARIANT_OF_CHAR
 from .layout import compose_specimen
@@ -108,13 +108,16 @@ def main():
     p.add_argument("--save-every", type=int, default=2000)
     p.add_argument("--release-every", type=int, default=100,
                    help="release cached GPU memory every this many steps (0: never)")
+    p.add_argument("--no-monospace", action="store_true", default=None,
+                   help="leave monospaced fonts out (default: as the VAE run was trained)")
     p.add_argument("--resume", action="store_true")
     a = p.parse_args()
 
     out = a.out or os.path.join(a.vae, "diffusion")
     os.makedirs(out, exist_ok=True)
     dev = pick_device(a.device)
-    data = FontData(a.data)
+    data = FontData(a.data, exclude_mono=a.no_monospace if a.no_monospace is not None
+                    else run_excludes_mono(a.vae))
     vae = load_vae(a.vae, dev)
     vres = vae.cfg["res"]
     net = GlyphUNet(res=data.res, zdim=vae.cfg["zdim"], base=a.base).to(dev)

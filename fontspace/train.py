@@ -286,12 +286,15 @@ def main():
     p.add_argument("--save-every", type=int, default=2000)
     p.add_argument("--release-every", type=int, default=100,
                    help="release cached GPU memory every this many steps (0: never)")
+    p.add_argument("--no-monospace", action="store_true",
+                   help="leave monospaced fonts out of training and the library (they still give "
+                        "the monospace attribute direction); also on --resume, to train them out")
     p.add_argument("--resume", action="store_true")
     a = p.parse_args()
 
     os.makedirs(a.out, exist_ok=True)
     dev = pick_device(a.device)
-    data = FontData(a.data)
+    data = FontData(a.data, exclude_mono=a.no_monospace)
     print(f"device {dev}; {len(data.train_idx)} train / {len(data.val_idx)} val styles; "
           f"{len(data.triples)} weight triples; res {data.res}")
     model = FontVAE(res=data.res, zdim=a.zdim, base=a.base).to(dev)
@@ -419,8 +422,7 @@ def main():
     np.savez(os.path.join(a.out, "attributes.npz"), **dirs)
     print("attribute directions:", {k: round(float(np.linalg.norm(v)), 2) for k, v in dirs.items()})
     from . import knobs
-    keep = np.flatnonzero(data.mask.sum(1) >= 16)
-    k, r2 = knobs.fit(data, np.load(os.path.join(a.out, "library.npz"))["z"], keep)
+    k, r2 = knobs.fit(data, np.load(os.path.join(a.out, "library.npz"))["z"], data.library_idx)
     knobs.save(os.path.join(a.out, "knobs.npz"), k)
     print("knob directions:", {k: round(float(v), 2) for k, v in zip(knobs.KNOBS, r2)})
 

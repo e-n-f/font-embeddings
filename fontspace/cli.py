@@ -538,7 +538,7 @@ def cmd_extract(a):
 
 def cmd_encode(a, run):
     z = load_embedding(run, a.specimen, a.chars, a.refine,
-                       adjust=lambda z, g, m: match_knobs(run, a, z, g, m))
+                       adjust=lambda z, g, m: add_attrs(run, a, match_knobs(run, a, z, g, m)))
     forms = np.full(len(VARIANT_CHARS), -1, np.int8)
     for k, v in run.form_override.items():
         forms[k] = v
@@ -560,7 +560,7 @@ def cmd_finetune(a, run):
                 keep[CHAR_INDEX[c]] = True
         holdout |= ~keep
     z = z_enc = run.encode(glyphs, mask & ~holdout)[0]
-    z = z_enc = match_knobs(run, a, z, glyphs, mask & ~holdout)
+    z = z_enc = add_attrs(run, a, match_knobs(run, a, z, glyphs, mask & ~holdout))
     if a.refine:
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
     # the forms it is fitted in, all saved so that decoding draws the slots that were
@@ -589,6 +589,15 @@ def match_knobs(run, a, z, glyphs, mask):
     if bad:
         sys.exit(f"--match: unknown {', '.join(bad)}; known: {', '.join(KNOBS)}")
     return match(run, z, glyphs, mask, run.knobs, which)
+
+
+def add_attrs(run, a, z):
+    """--add NAME=AMOUNT on encode/finetune: move z along attribute directions before fitting,
+    e.g. monospace=-1 to steer the glyphs the specimen lacks away from monospaced designs."""
+    for kv in getattr(a, "add", None) or []:
+        name, amt = kv.rsplit("=", 1) if "=" in kv else (kv, "1")
+        z = z + float(amt) * _direction(run, name)
+    return np.asarray(z, np.float32)
 
 
 def cmd_decode(a, run):
@@ -736,6 +745,8 @@ def main(argv=None):
     s.add_argument("--chars", help="only use these glyphs from the specimen")
     s.add_argument("--refine", type=int, default=0, metavar="STEPS",
                    help="then fit z to the observed glyphs by gradient descent (try 300)")
+    s.add_argument("--add", action="append", default=[], metavar="ATTR=AMOUNT",
+                   help="move along an attribute direction before fitting, e.g. monospace=-1 (repeatable)")
     s.add_argument("--match", nargs="?", const="contrast,weight", metavar="KNOBS",
                    help="give the glyphs the specimen lacks its measured contrast and weight "
                         "('all' adds width; or list them, e.g. contrast); needs knobs.npz")
@@ -778,6 +789,8 @@ def main(argv=None):
                         "holds on to faint strokes (a 4's diagonal), and to hedged ones too (a foot "
                         "on r); higher lets both go.  The default keeps letters whole; try 0.5 if a "
                         "plain font's lowercase grows feet or serifs (default 0.35)")
+    s.add_argument("--add", action="append", default=[], metavar="ATTR=AMOUNT",
+                   help="move along an attribute direction before fitting, e.g. monospace=-1 (repeatable)")
     s.add_argument("--match", nargs="?", const="contrast,weight", metavar="KNOBS",
                    help="give the glyphs the specimen lacks its measured contrast and weight "
                         "('all' adds width; or list them, e.g. contrast); needs knobs.npz")

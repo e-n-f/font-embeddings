@@ -209,6 +209,15 @@ capitals without its lowercase, or the reverse. This teaches the decoder to carr
 serifs and so on from one case to the other, which a specimen of capitals alone needs.
 It applies to a resumed run as well.
 
+`--no-monospace` leaves monospaced fonts out of training and out of the library, so
+that the letters a sign specimen lacks are not drawn from monospaced designs. Those
+bend their letters to fill one width (slab-serifed i, l and r, cramped m and w), and the
+cells keep no spacing that would tell them apart. A font counts as monospaced if Google
+Fonts calls it MONOSPACE or all its letters have one advance width (from the font file;
+the list is cached in the data directory as mono.npy). Given with `--resume`, it trains
+them out of an existing run gradually. They still give the `monospace` attribute
+direction. `train_diffusion` follows the VAE run's choice unless given the flag itself.
+
 Trying it quickly before a full run: `--res 32` data and `--base 16` learn recognisable
 fonts in a few thousand steps, even on a CPU.
 
@@ -301,6 +310,15 @@ encoded from their capitals, this brings the lowercase's contrast and weight abo
 quarter closer to the real lowercase's. It cannot invent contrast the decoder has never
 drawn on that kind of letter, though: for the Brandes sign it finds no move that helps.
 Training with `--p-case` (below) attacks that directly.
+
+`encode --add` and `finetune --add` move z along attribute directions before fitting,
+as `edit --add` does afterwards. `--add monospace=-1` steers the letters a specimen
+lacks away from monospaced designs without retraining (the l loses its curled foot,
+the m widens):
+
+```bash
+python -m fontspace finetune specimens/oakland-street-signs.png --add monospace=-1 -o out.pt
+```
 
 Averaging and interpolation; `lib:` names come from `python -m fontspace library --search NAME`:
 
