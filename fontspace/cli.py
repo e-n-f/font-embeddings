@@ -18,7 +18,7 @@ font .pt (its own decoder is then used for all decoding in that command).
 Model files come from --run (default: $FONTSPACE_RUN or runs/base).
 
 Some characters have several forms: a, g and J two each (double/single-storey a and
-g, baseline/descending J), and Q, 1, $, @ and y forms the model found itself (numbered).
+g, baseline/descending J), and Q, 1, $, @, y, l and f forms the model found itself (numbered).
 A font is drawn with the forms its specimen shows; otherwise the model predicts them.
 Override with  --form a=single --form g=double --form J=descending --form Q=2  on any
 command.
@@ -753,7 +753,7 @@ def main(argv=None):
     p.add_argument("--run", default=os.environ.get("FONTSPACE_RUN", "runs/base"))
     p.add_argument("--device", default=None)
     p.add_argument("--form", action="append", default=[], metavar="CHAR=FORM",
-                   help="force a form: a=double|single, g=single|double, J=baseline|descending, Q=1|2|3, 1=1|2, $=1|2, @=1|2|3")
+                   help="force a form: a=double|single, g=single|double, J=baseline|descending, Q=1|2|3, 1=1|2, $=1|2, @=1|2|3, y=1|2, l=1|2, f=1|2")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("specimen", help="render a canonical specimen of a font file")
