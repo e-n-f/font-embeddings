@@ -41,6 +41,11 @@ from .model import FontVAE
 
 
 # ----------------------------------------------------------------------------- model
+def steps_arg(v):
+    """A step count, or "auto" (None): until the fit stops improving."""
+    return None if v == "auto" else int(v)
+
+
 class Run:
     def __init__(self, path, device=None):
         from .train import pick_device
@@ -122,7 +127,17 @@ class Run:
         mu, lv = self.model.encode(g, m)
         return mu[0].cpu().numpy(), lv[0].cpu().numpy()
 
-    def refine(self, z, glyphs, mask, steps=300, lr=0.02, prior_w=1.0):
+    # steps=None: run until the error on the specimen's glyphs improves by less than
+    # STOP_TOL (relative) over STOP_WINDOW steps, checked every STOP_EVERY, up to max_steps
+    STOP_TOL, STOP_WINDOW, STOP_EVERY = 0.01, 100, 25
+
+    @classmethod
+    def converged(cls, hist, i):
+        """hist: {step: error}.  True once the last STOP_WINDOW steps gained under STOP_TOL."""
+        back = i - cls.STOP_WINDOW
+        return back in hist and hist[i] > hist[back] * (1 - cls.STOP_TOL)
+
+    def refine(self, z, glyphs, mask, steps=None, lr=0.02, prior_w=1.0, max_steps=2000):
         """Adjust z so the decoder reproduces the observed glyphs (encoder output as start).
 
         The one-pass encoder regresses unusual designs towards the average; a few
@@ -136,7 +151,8 @@ class Run:
         opt = torch.optim.Adam([zt], lr=lr)
         for p in self.model.parameters():
             p.requires_grad_(False)
-        for i in range(steps):
+        hist = {}
+        for i in range(steps if steps is not None else max_steps):
             logits = self.model.decode(zt.expand(len(gids), -1), gids)
             rec = F.binary_cross_entropy_with_logits(logits, target, reduction="none").flatten(1).sum(1).mean()
             # the evidence is the glyphs the specimen shows: five glyphs must not pull
@@ -149,12 +165,17 @@ class Run:
             opt.step()
             if i == 0 or (i + 1) % 100 == 0:
                 print(f"  refine {i + 1}: recon {rec.item():.1f}/glyph", file=sys.stderr)
+            if steps is None and i % self.STOP_EVERY == 0:
+                hist[i] = rec.item()
+                if self.converged(hist, i):
+                    print(f"  refine {i + 1}: recon {rec.item():.1f}/glyph (settled)", file=sys.stderr)
+                    break
         return zt.detach().cpu().numpy()
 
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
-    def finetune(self, z, glyphs, mask, holdout=None, steps=400, lr=3e-4, scope="all", anchor=1e-2,
-                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35):
+    def finetune(self, z, glyphs, mask, holdout=None, steps=None, lr=3e-4, scope="all", anchor=1e-2,
+                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35, max_steps=3000):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -263,7 +284,9 @@ class Run:
             print(msg, file=sys.stderr)
 
         report(0)
-        for i in range(1, steps + 1):
+        hist = {}
+        last = steps if steps is not None else max_steps
+        for i in range(1, last + 1):
             lg = dec(zt.expand(len(tr), -1), emb(slots[tr]))
             loss = recon_loss(lg, g[tr][:, None], 1.0).mean()
             loss = loss + anchor * sum((params[n] - init[n]).pow(2).sum() for n in names) \
@@ -273,7 +296,12 @@ class Run:
             opt.zero_grad()
             loss.backward()
             opt.step()
-            if i % 100 == 0 or i == steps:
+            if steps is None and i % self.STOP_EVERY == 0:
+                hist[i] = err(tr)
+                if self.converged(hist, i):
+                    print(f"  finetune {i}: trained glyphs {hist[i]:.1f}/glyph (settled)", file=sys.stderr)
+                    break
+            if i % 100 == 0 or i == last:
                 report(i)
         for p in dec.parameters():
             p.requires_grad_(False)
@@ -362,7 +390,7 @@ def load_embedding(run, spec, chars=None, refine=0, adjust=None):
     z = run.encode(glyphs, mask)[0]
     if adjust is not None:      # e.g. --match, before refining (which fits the shown glyphs only)
         z = adjust(z, glyphs, mask)
-    if refine:
+    if refine != 0:             # None: until it settles
         z = run.refine(z, glyphs, mask, steps=refine)
     run.form_override = run.match_forms(z, glyphs, mask)
     return z
@@ -543,7 +571,7 @@ def cmd_encode(a, run):
     for k, v in run.form_override.items():
         forms[k] = v
     np.savez(a.out, z=np.asarray(z, np.float32), forms=forms, source=a.specimen,
-             chars=a.chars or "all", refine=str(a.refine))
+             chars=a.chars or "all", refine="auto" if a.refine is None else str(a.refine))
     print(f"wrote {a.out}", file=sys.stderr)
 
 
@@ -561,7 +589,7 @@ def cmd_finetune(a, run):
         holdout |= ~keep
     z = z_enc = run.encode(glyphs, mask & ~holdout)[0]
     z = z_enc = add_attrs(run, a, match_knobs(run, a, z, glyphs, mask & ~holdout))
-    if a.refine:
+    if a.refine != 0:           # None (the default): until it settles
         z = run.refine(z, glyphs, mask & ~holdout, steps=a.refine)
     # the forms it is fitted in, all saved so that decoding draws the slots that were
     # trained and guarded: the specimen's own where it shows them, the others chosen
@@ -743,8 +771,8 @@ def main(argv=None):
 
     s = sub.add_parser("encode"); s.add_argument("specimen"); s.add_argument("-o", "--out", required=True)
     s.add_argument("--chars", help="only use these glyphs from the specimen")
-    s.add_argument("--refine", type=int, default=0, metavar="STEPS",
-                   help="then fit z to the observed glyphs by gradient descent (try 300)")
+    s.add_argument("--refine", type=steps_arg, default=0, metavar="N|auto",
+                   help="then fit z to the observed glyphs by gradient descent (try auto)")
     s.add_argument("--add", action="append", default=[], metavar="ATTR=AMOUNT",
                    help="move along an attribute direction before fitting, e.g. monospace=-1 (repeatable)")
     s.add_argument("--match", nargs="?", const="contrast,weight", metavar="KNOBS",
@@ -777,7 +805,8 @@ def main(argv=None):
 
     s = sub.add_parser("finetune", help="adapt the decoder to one font (writes a .pt usable as an embedding)")
     s.add_argument("specimen"); s.add_argument("-o", "--out", required=True)
-    s.add_argument("--steps", type=int, default=400)
+    s.add_argument("--steps", type=steps_arg, default=None, metavar="N|auto",
+                   help="decoder fitting steps (default auto: until the specimen's glyphs stop improving)")
     s.add_argument("--lr", type=float, default=3e-4)
     s.add_argument("--scope", choices=["style", "all"], default="all")
     s.add_argument("--anchor", type=float, default=1e-2, help="pull towards the shared decoder")
@@ -794,7 +823,8 @@ def main(argv=None):
     s.add_argument("--match", nargs="?", const="contrast,weight", metavar="KNOBS",
                    help="give the glyphs the specimen lacks its measured contrast and weight "
                         "('all' adds width; or list them, e.g. contrast); needs knobs.npz")
-    s.add_argument("--refine", type=int, default=300)
+    s.add_argument("--refine", type=steps_arg, default=None, metavar="N|auto",
+                   help="steps fitting z alone first (default auto; 0 to skip)")
     s.add_argument("--holdout", help="glyphs to leave out of training, to test transfer")
     s.add_argument("--chars", help="train only on these glyphs (the rest of the font is held out)")
 

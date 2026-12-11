@@ -243,13 +243,13 @@ python -m fontspace encode geneva.png -o geneva.npz
 python -m fontspace encode geneva.png --chars Hamburg -o geneva_few.npz
 ```
 
-For unusual designs, add `--refine 300`. The encoder's single pass tends to pull
+For unusual designs, add `--refine auto`. The encoder's single pass tends to pull
 uncommon styles toward the average font; refinement then adjusts `z` by gradient
 descent until the decoder reproduces the glyphs it was given. The network itself is
 not changed.
 
 ```bash
-python -m fontspace encode hit-parade.png --refine 300 -o hit-parade.npz
+python -m fontspace encode hit-parade.png --refine auto -o hit-parade.npz
 ```
 
 Render the full font:
@@ -373,6 +373,13 @@ serifs.
 ```bash
 python -m fontspace finetune hp-spec.png -o hp.pt
 ```
+
+It runs in two stages. First `--refine` fits z alone, the font's point in the space,
+with the shared decoder frozen. Then `--steps` trains the decoder and z together.
+Both default to `auto`: each stops when the error on the specimen's glyphs has improved
+by less than 1% over the last 100 steps (at most 2000 and 3000 steps). The last line
+of each says "(settled)". A number fixes the count instead, and `--refine 0` skips the
+first stage.
 
 ```bash
 python -m fontspace decode hp.pt -o hp-decoded.png --text "0123456789"
