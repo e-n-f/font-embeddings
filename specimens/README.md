@@ -20,6 +20,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | highway-61-revisited.png | rendered from the Highway 61 Revisited font |
 | hit-parade.png | Hit Parade capitals and lowercase |
 | la-signs.png | Los Angeles sign lettering, from screenshots |
+| nancy-comic-lettering.png | the balloon lettering of a 1961 Nancy comic strip, whose D alone has serifs: - A C D E G H I J K L M N O P R S T U V W Y (the bold FLY left out; rows scaled to one cap height) |
 | new-york-12.png, new-york-24.png, new-york-blend.png | rendered from the New York font's 12 and 24 point optical sizes, and a blend |
 | north-cape-cruise.png | the capitals of a 1928 Raymond-Whitcomb North Cape Cruise poster, with its H like a T with a hooked right leg: & , - . : A B C D E F G H I K L M N O P R S T U V W Y (from the lines whose letters stand apart, each the most typical of its occurrences in the larger lines; K, S and the P of CAPE from the red lines; U V : , from the pale teal line, so lighter; every line scaled to one cap height) |
 | palo-alto-signs.png | Palo Alto street-sign lettering |
