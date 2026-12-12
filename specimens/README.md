@@ -12,6 +12,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 |---|---|
 | black-face.png | black-face capitals, from a scan |
 | cartoon.png | cartoon-style outline capitals, from a scan |
+| comic-strip-lettering.png | hand lettering from the balloons of a 1960s newspaper comic strip: ! , ? A B D E F G H I J K L M N O P R S T U V W Y (the bold italic emphasis words left out; one line per balloon row, rows scaled to one cap height) |
 | ggb-sign.png | sign lettering, from a photo |
 | ggb-sign-2.png | the same lettering, from a second image |
 | hendersons-sign-painter-roman.png | roman capitals from Henderson's sign painter book |
