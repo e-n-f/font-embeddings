@@ -16,7 +16,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | dunstable-luton-a505.png | a British trial direction sign (Dunstable / Luton / A505), white on dark, with oldstyle figures: 0 5 A D L a b e l n o s t u (the 5 descends below the baseline and the 0 is x-height; pinholes and speckle from the reflector buttons in A505 filled) |
 | ggb-sign.png | sign lettering, from a photo |
 | ggb-sign-2.png | the same lettering, from a second image |
-| helen-keller-handwriting.png | Helen Keller's square hand, written on a grooved board, from a letter: , - . H I K L S T a b c d e f g h i l m n o p r s t u v w y (from whole words of the letter and signature; caps at 0.40 of the cell rather than 0.47 so the long descenders fit) |
+| helen-keller-handwriting.png | Helen Keller's square hand, written on a grooved board, from both pages of a letter: , - . H I K L N S T a b c d e f g h i k l m n o p r s t u v w y (from whole words of the letter and signature, at full resolution; for each letter the most typical of its instances, up to 45 for e; caps at 0.40 of the cell rather than 0.47 so the long descenders fit)
 | hendersons-sign-painter-roman.png | roman capitals from Henderson's sign painter book |
 | highway-61-revisited.png | rendered from the Highway 61 Revisited font |
 | hit-parade.png | Hit Parade capitals and lowercase |
