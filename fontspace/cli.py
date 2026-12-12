@@ -172,10 +172,12 @@ class Run:
                     break
         return zt.detach().cpu().numpy()
 
+    RECOGNIZE_SCALE = 50.0   # recognize 1: missing the threshold by a factor e costs as much as ~50 pixels of error
     STYLE_PARAMS = ("cond.", "init.", ".film.")   # the decoder layers that turn z into drawing decisions
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=None, lr=3e-4, scope="all", anchor=1e-2,
-                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35, max_steps=3000):
+                 keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35, max_steps=3000,
+                 recognize=0.0, recognize_threshold=0.9, recognize_n=24):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -194,6 +196,14 @@ class Run:
         for ink in the narrow gaps the shared drawing leaves between its strokes.
         Strokes can move and change shape, but not appear or vanish: the specimen's
         E cannot lend its middle arm to F and L, nor can an h lose its ascender.
+
+        recognize guards them more loosely, by what they are rather than how the
+        shared decoder draws them (see recognize.py): each step recognize_n of them
+        are drawn and a glyph classifier, shown each a few jittered ways, must still
+        read each as its own character with at least recognize_threshold
+        confidence (or as much as it reads the shared drawing, if less).  With a
+        low keep, that lets the specimen's quirks spread to letters it lacks for as
+        long as they stay legible.
         """
         from .train import recon_loss
         if holdout is None:
@@ -261,6 +271,40 @@ class Run:
                 sure_all = torch.maximum(sure_all, apart)
                 near_all = torch.maximum(near_all, apart)
 
+        rec = None
+        if recognize and len(unseen):
+            from .recognize import load as load_recognizer, views
+            rec = load_recognizer(self.path, self.dev)
+            if rec is None:
+                sys.exit(f"--recognize needs {self.path}/recognizer.pt: python -m fontspace.recognize build/train --run {self.path}")
+            from .recognize import SLOT_CHAR
+            char_of = torch.from_numpy(SLOT_CHAR).to(self.dev)
+            with torch.no_grad():
+                zk = zt.detach() if keep_z is None else torch.tensor(
+                    np.asarray(keep_z, np.float32), device=self.dev)
+                ref = torch.sigmoid(dec(zk.expand(len(unseen), -1), emb(slots[unseen])))
+                lp_ref = rec(ref).gather(1, char_of[slots[unseen]][:, None])[:, 0]
+                # ask no more than the shared drawing achieves (l, I, | look alike in many fonts)
+                need_all = torch.minimum(lp_ref, torch.tensor(float(np.log(recognize_threshold)), device=self.dev))
+                print(f"  recognize: shared drawings read at {lp_ref.exp().mean().item():.2f} on average; "
+                      f"{(lp_ref.exp() < 0.5).sum().item()} below 0.5", file=sys.stderr)
+
+        def recognize_loss():
+            k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)
+            pick = unseen[k]
+            x = torch.sigmoid(dec(zt.expand(len(pick), -1), emb(slots[pick])))
+            nv = 4
+            lp = rec(views(x, nv)).view(nv, len(pick), -1)
+            lp = lp.gather(2, char_of[slots[pick]].view(1, -1, 1).expand(nv, -1, 1))[..., 0]
+            # every view must read right, not just their average
+            return F.relu(need_all[k][None] - lp).mean() * len(pick)
+
+        def recognized():
+            with torch.no_grad():
+                x = torch.sigmoid(dec(zt.detach().expand(len(unseen), -1), emb(slots[unseen])))
+                p = rec(x).gather(1, char_of[slots[unseen]][:, None])[:, 0].exp()
+            return p
+
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
             pick, near, sure = unseen[k], near_all[k], sure_all[k]
@@ -281,6 +325,9 @@ class Run:
             msg = f"  finetune {i}: trained glyphs {err(tr):.1f}/glyph"
             if len(ho):
                 msg += f", held-out glyphs {err(ho):.1f}/glyph"
+            if rec is not None:
+                p = recognized()
+                msg += f", unseen read right {p.mean().item():.2f} (worst {p.min().item():.2f})"
             print(msg, file=sys.stderr)
 
         report(0)
@@ -293,6 +340,8 @@ class Run:
                 + 0.5 * zt.pow(2).sum() / N_GLYPHS
             if keep and len(unseen):
                 loss = loss + keep * keep_loss()
+            if rec is not None:
+                loss = loss + recognize * self.RECOGNIZE_SCALE * recognize_loss()
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -599,7 +648,8 @@ def cmd_finetune(a, run):
                          **run.match_forms(z, glyphs, mask & ~holdout)}
     forms = np.asarray(run.choose_forms(z)[0], np.int8)
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
-                          keep_z=z_enc, keep_sure=a.keep_sure)
+                          keep_z=z_enc, keep_sure=a.keep_sure,
+                          recognize=a.recognize, recognize_threshold=a.recognize_threshold)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -818,6 +868,12 @@ def main(argv=None):
                         "holds on to faint strokes (a 4's diagonal), and to hedged ones too (a foot "
                         "on r); higher lets both go.  The default keeps letters whole; try 0.5 if a "
                         "plain font's lowercase grows feet or serifs (default 0.35)")
+    s.add_argument("--recognize", type=float, default=0.0, metavar="W",
+                   help="keep glyphs the specimen lacks legible as themselves, judged by RUN/recognizer.pt "
+                        "(python -m fontspace.recognize); with a lower --keep (e.g. 0.2) lets the "
+                        "specimen's style spread further.  Try 1 (default 0: off)")
+    s.add_argument("--recognize-threshold", type=float, default=0.9,
+                   help="how sure the recogniser must stay of each such glyph (default 0.9)")
     s.add_argument("--add", action="append", default=[], metavar="ATTR=AMOUNT",
                    help="move along an attribute direction before fitting, e.g. monospace=-1 (repeatable)")
     s.add_argument("--match", nargs="?", const="contrast,weight", metavar="KNOBS",
