@@ -24,6 +24,13 @@ it, if that is lower (l, I and | are hard to tell apart in many fonts; nothing
 is asked of them that the shared drawing did not have).  Above that, nothing:
 the letter may take on any style as long as it still reads as itself.  Use it
 with a lower --keep, which is what otherwise stops style spreading.
+
+What it does in practice: with --keep 0 --recognize 1 every missing glyph stays
+legible, where --keep 0 alone pastes the specimen's glyphs over the alphabet,
+and a specimen far from the library (Helen Keller's hand) gets readable
+capitals in its own stroke.  It does not by itself carry one glyph's quirk to
+others; a lower threshold lets some through (the North Cape H's curl onto C, G,
+O) at the cost of damaging those letters.
 """
 from __future__ import annotations
 

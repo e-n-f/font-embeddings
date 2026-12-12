@@ -371,6 +371,24 @@ faint a shared stroke can be and still be required. The default, 0.35, keeps let
 (a 4's diagonal, a double-storey g). Try 0.5 if a plain font's lowercase grows feet or
 serifs.
 
+`--recognize W` is a looser guard (experimental). A glyph classifier, trained once per run,
+must still read each missing glyph as its own character. It does not care how the glyph is
+drawn. With `--keep 0 --recognize 1` the fine-tuned decoder is free to restyle every letter,
+and the classifier only stops letters from turning into the specimen's glyphs or into blobs.
+This helps most when the specimen is far from anything in the library: Helen Keller's hand
+gets legible thin-stroked capitals where `--keep` holds them to drawings that don't fit. It
+does not make one glyph's quirk spread to other letters. A lower `--recognize-threshold`
+(default 0.9) lets a little through, such as the North Cape H's curl on C, G and O, but
+damages letters as it does. Build and train the classifier first. It needs about an hour on
+four CPUs; `--data` adds real glyphs to the decoder's drawings.
+
+```bash
+python -m fontspace.recognize build --run runs/base --data data
+python -m fontspace.recognize train --run runs/base
+python -m fontspace.recognize test --run runs/base --data data
+python -m fontspace finetune specimens/helen-keller-handwriting.png --keep 0 --recognize 1 -o hk.pt
+```
+
 ```bash
 python -m fontspace finetune hp-spec.png -o hp.pt
 ```
