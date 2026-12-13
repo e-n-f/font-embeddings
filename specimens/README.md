@@ -18,6 +18,8 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | ggb-sign-2.png | the same lettering, from a second image |
 | helen-keller-handwriting.png | Helen Keller's square hand, written on a grooved board, from both pages of a letter: , - . H I K L N S T a b c d e f g h i k l m n o p r s t u v w y (from whole words of the letter and signature, at full resolution; for each letter the most typical of its instances, up to 45 for e; caps at 0.40 of the cell rather than 0.47 so the long descenders fit)
 | times-bad-photocopy.png | Times Roman from a badly photocopied 1973 Unix manual page (sh(I)), thickened and fused, with the f's crossbar and the counters copied away: ( ) , . 1 9 ; < > ? A E F I M O S \ a b c d e f g h i j k l m n o p r s t u v w x y z | (only letters that stood clear of their neighbours, the most typical of up to 76 each; the fi and ff ligatures, italic words and curly quotes left out, and hyphens and asterisks, which the copy turned into dots)
+| letter-spirit-benzene.png | Benzene, a gridfont from the Letter Spirit project, every letter made of straight and diagonal strokes on a small lattice: a-z (lowercase only; scaled so the ascenders reach cap height, since its ascenders are nearly twice its x-height) |
+| letter-spirit-square-curl.png | Square Curl, a Letter Spirit gridfont of square spirals, horizontal and vertical strokes only: a-z (lowercase only; scaled so the ascenders reach cap height) |
 | hendersons-sign-painter-roman.png | roman capitals from Henderson's sign painter book |
 | highway-61-revisited.png | rendered from the Highway 61 Revisited font |
 | hit-parade.png | Hit Parade capitals and lowercase |
