@@ -286,18 +286,28 @@ class Run:
                 lp_ref = rec(ref).gather(1, char_of[slots[unseen]][:, None])[:, 0]
                 # ask no more than the shared drawing achieves (l, I, | look alike in many fonts)
                 need_all = torch.minimum(lp_ref, torch.tensor(float(np.log(recognize_threshold)), device=self.dev))
+                # the classifier is not hurt by marks well away from a letter's strokes (it
+                # is trained to ignore noise), so the decoder can satisfy it cheaply with
+                # them: a bar far above a capital says "tall, so not lowercase".  Ink is
+                # not allowed well away from anything the shared decoder draws, even
+                # faintly (twice keep's distance, so strokes may still curl, lean and
+                # change shape)
+                far_all = 1 - (F.max_pool2d(ref, 4 * tol + 1, 1, 2 * tol) > 0.1).float()
                 print(f"  recognize: shared drawings read at {lp_ref.exp().mean().item():.2f} on average; "
                       f"{(lp_ref.exp() < 0.5).sum().item()} below 0.5", file=sys.stderr)
 
         def recognize_loss():
             k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)
             pick = unseen[k]
-            x = torch.sigmoid(dec(zt.expand(len(pick), -1), emb(slots[pick])))
+            lg = dec(zt.expand(len(pick), -1), emb(slots[pick]))
+            x = torch.sigmoid(lg)
+            stray = (F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none")
+                     * far_all[k]).flatten(1).sum(1).mean()
             nv = 4
             lp = rec(views(x, nv)).view(nv, len(pick), -1)
             lp = lp.gather(2, char_of[slots[pick]].view(1, -1, 1).expand(nv, -1, 1))[..., 0]
             # every view must read right, not just their average
-            return F.relu(need_all[k][None] - lp).mean() * len(pick)
+            return F.relu(need_all[k][None] - lp).mean() * len(pick), stray
 
         def recognized():
             with torch.no_grad():
@@ -332,6 +342,8 @@ class Run:
 
         report(0)
         hist = {}
+        train_params = [params[n] for n in names] + [zt]
+        gnorm = 0.0
         last = steps if steps is not None else max_steps
         for i in range(1, last + 1):
             lg = dec(zt.expand(len(tr), -1), emb(slots[tr]))
@@ -341,9 +353,17 @@ class Run:
             if keep and len(unseen):
                 loss = loss + keep * keep_loss()
             if rec is not None:
-                loss = loss + recognize * self.RECOGNIZE_SCALE * recognize_loss()
+                rl, stray = recognize_loss()
+                loss = loss + recognize * (self.RECOGNIZE_SCALE * rl + stray)
             opt.zero_grad()
             loss.backward()
+            if rec is not None:
+                # the recognition term is zero while every glyph reads right, then jumps
+                # when one dips below the threshold; Adam, used to the small gradients of
+                # a fit that has nearly settled, would take a huge step and wreck the
+                # decoder.  Limit each step's gradient to a few times its recent size.
+                gn = torch.nn.utils.clip_grad_norm_(train_params, 3 * gnorm if gnorm else float("inf"))
+                gnorm = 0.9 * gnorm + 0.1 * min(gn.item(), 3 * gnorm) if gnorm else gn.item()
             opt.step()
             if steps is None and i % self.STOP_EVERY == 0:
                 hist[i] = err(tr)

@@ -375,6 +375,9 @@ serifs.
 must still read each missing glyph as its own character. It does not care how the glyph is
 drawn. With `--keep 0 --recognize 1` the fine-tuned decoder is free to restyle every letter,
 and the classifier only stops letters from turning into the specimen's glyphs or into blobs.
+Ink well away from anything the shared decoder draws is also penalised, since the classifier
+would otherwise accept cheap marks there (a bar far above a capital, saying "tall, so not
+lowercase").
 This helps most when the specimen is far from anything in the library: Helen Keller's hand
 gets legible thin-stroked capitals where `--keep` holds them to drawings that don't fit. It
 does not make one glyph's quirk spread to other letters. A lower `--recognize-threshold`
