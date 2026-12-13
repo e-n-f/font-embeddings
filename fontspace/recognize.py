@@ -142,11 +142,19 @@ def augment(x, gen):
     return x.clamp(0, 1)
 
 
+def _shift(x, dy, dx):
+    """Move the glyph by (dy, dx) pixels, filling with white (rolling would wrap ink
+    from one edge of the cell to the other, which the decoder could exploit)."""
+    h, w = x.shape[-2:]
+    p = F.pad(x, (max(dx, 0), max(-dx, 0), max(dy, 0), max(-dy, 0)))
+    return p[..., max(-dy, 0):max(-dy, 0) + h, max(-dx, 0):max(-dx, 0) + w]
+
+
 def views(x, n=4):
     """Differentiable jittered copies for finetuning: shifted a pixel or two, one blurred."""
     out = [x]
     for dy, dx in [(1, -1), (-1, 1), (2, 1)][:max(0, n - 2)]:
-        out.append(torch.roll(x, (dy, dx), (2, 3)))
+        out.append(_shift(x, dy, dx))
     if n > 1:
         out.append(_blur(x, 1.0))
     return torch.cat(out)
