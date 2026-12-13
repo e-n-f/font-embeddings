@@ -20,6 +20,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | times-bad-photocopy.png | Times Roman from a badly photocopied 1973 Unix manual page (sh(I)), thickened and fused, with the f's crossbar and the counters copied away: ( ) , . 1 9 ; < > ? A E F I M O S \ a b c d e f g h i j k l m n o p r s t u v w x y z | (only letters that stood clear of their neighbours, the most typical of up to 76 each; the fi and ff ligatures, italic words and curly quotes left out, and hyphens and asterisks, which the copy turned into dots)
 | letter-spirit-benzene.png | Benzene, a gridfont from the Letter Spirit project, every letter made of straight and diagonal strokes on a small lattice: a-z (lowercase only; scaled so the ascenders reach cap height, since its ascenders are nearly twice its x-height) |
 | letter-spirit-square-curl.png | Square Curl, a Letter Spirit gridfont of square spirals, horizontal and vertical strokes only: a-z (lowercase only; scaled so the ascenders reach cap height) |
+| viking-logo.png | the Viking appliance logo, a heavy flared serif with a backwards V (its thick stroke on the right): G I K N V (letters joined by their serifs split at the narrowest point; the second I, since the V covers part of the first; the V kept at its size in the logo, about 1.35 times the cap height and reaching below the baseline) |
 | hendersons-sign-painter-roman.png | roman capitals from Henderson's sign painter book |
 | highway-61-revisited.png | rendered from the Highway 61 Revisited font |
 | hit-parade.png | Hit Parade capitals and lowercase |
