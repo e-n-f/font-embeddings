@@ -58,8 +58,8 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | ray-ban-logo-normalized.png | the Ray-Ban logo: B R a n y, with the lowercase scaled up to an ordinary x-height (in the logo it is much smaller than the capitals) |
 | tektura-kobyli.png | Tektura, from the Kobylí na Moravě station sign: A B E I K L M N O R V Y (accents of Í and Ě left off) |
 | with-the-beatles.png | the lowercase title and stereo/mono labels of the With the Beatles LP cover: a b e h i l m n o r s t w (m and n from the mono pressing's smaller label, the rest from the stereo one; each the most typical of its occurrences, every word scaled to one height, the caps assumed a little below the ascenders) |
+| cw-studio-malenia.png | the hairline titles of two CW Studio Malenia progress videos: / 1 3 4 A C D E G I L M N O P R S T U W (light-on-dark, inverted; oldstyle 1 and descending 4 kept at their own heights; each the most typical of its occurrences, every line scaled to one cap height) |
 
 `finetune` notes: plain fonts whose lowercase grows feet or serifs (Series D) do better with
 `--keep-sure 0.5`. Broadway Melody's B and M are title swashes: finetune with `--holdout BM`, or every
 capital gets a looped stroke superimposed on its plain form.
-| cw-studio-malenia.png | the hairline titles of two CW Studio Malenia progress videos: / 1 3 4 A C D E G I L M N O P R S T U W (light-on-dark, inverted; oldstyle 1 and descending 4 kept at their own heights; each the most typical of its occurrences, every line scaled to one cap height) |
