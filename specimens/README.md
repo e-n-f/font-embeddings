@@ -62,3 +62,4 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 `finetune` notes: plain fonts whose lowercase grows feet or serifs (Series D) do better with
 `--keep-sure 0.5`. Broadway Melody's B and M are title swashes: finetune with `--holdout BM`, or every
 capital gets a looped stroke superimposed on its plain form.
+| cw-studio-malenia.png | the hairline titles of two CW Studio Malenia progress videos: / 1 3 4 A C D E G I L M N O P R S T U W (light-on-dark, inverted; oldstyle 1 and descending 4 kept at their own heights; each the most typical of its occurrences, every line scaled to one cap height) |
