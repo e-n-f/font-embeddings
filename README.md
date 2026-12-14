@@ -392,6 +392,19 @@ python -m fontspace.recognize test --run runs/base --data data
 python -m fontspace finetune specimens/helen-keller-handwriting.png --keep 0 --recognize 1 -o hk.pt
 ```
 
+`decode --waist` bends the capitals the specimen lacks so that their middle bars sit as
+high as the specimen's E, F and H have them. The training fonts all bar their E within a
+narrow band around half the cap height (the lowest is 0.40), so a low-waisted design like
+the Malenia titles (0.24) is beyond what fine-tuning carries from the E to the F and H.
+The bend is applied after decoding and is piecewise: the baseline, cap-height and bar
+strokes keep their thickness. It applies only to letters with something at the waist
+(A B E F G H K P R S X Y). With no argument it measures the specimen the font was made
+from; you can also pass a specimen.
+
+```bash
+python -m fontspace decode malenia.pt --waist -o out.png
+```
+
 ```bash
 python -m fontspace finetune hp-spec.png -o hp.pt
 ```

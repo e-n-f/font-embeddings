@@ -704,11 +704,38 @@ def cmd_decode(a, run):
     if run.forms_trained.any():
         print(f"forms: {describe(pick, probs)}  (model's probability of each form drawn)", file=sys.stderr)
     glyphs = run.decode(z, a.cell, a.sharpen, forms=pick)
+    if a.waist:
+        glyphs = bend_waist(a, glyphs)
     img = compose_specimen(glyphs, None, a.cell)
     if a.text:
         img = stack([img] + [text_image(glyphs, t, a.cell) for t in a.text], pad=a.cell // 4)
     img.save(a.out)
     print(f"wrote {a.out}", file=sys.stderr)
+
+
+def bend_waist(a, glyphs):
+    """--waist: bend the capitals the specimen lacks so their middle bars sit as high as
+    the specimen's own E, F and H have them (waist.py)."""
+    from . import waist
+    spec, held = a.waist, ""
+    if spec == "auto":            # the specimen the embedding or fine-tuned font came from
+        if a.embedding.endswith(".pt"):
+            ft = torch.load(a.embedding, map_location="cpu")
+            spec, held = ft.get("source", ""), ft.get("holdout", "") or ""
+        elif a.embedding.endswith(".npz"):
+            f = np.load(a.embedding)
+            spec = str(f["source"]) if "source" in f.files else ""
+        else:
+            spec = a.embedding
+    if not spec or not os.path.exists(spec) or not spec.endswith(".png"):
+        sys.exit(f"--waist: no specimen to measure ({spec or 'none recorded'}); give one: --waist SPEC.png")
+    sg, shown = slice_specimen(Image.open(spec), a.cell)
+    for c in held:
+        if c in CHAR_INDEX:
+            shown[CHAR_INDEX[c]] = False
+    glyphs, msg = waist.apply(glyphs, shown, sg)
+    print(msg, file=sys.stderr)
+    return glyphs
 
 
 def _direction(run, name):
@@ -854,6 +881,9 @@ def main(argv=None):
         if name == "decode":
             s.add_argument("embedding")
             s.add_argument("--text", action="append", help="also set a line of text (repeatable)")
+            s.add_argument("--waist", nargs="?", const="auto", metavar="SPEC.png",
+                           help="bend the capitals the specimen lacks so their middle bars sit as high as "
+                                "in its E, F and H (default: the specimen the font was made from)")
         else:
             s.add_argument("a"); s.add_argument("b"); s.add_argument("--steps", type=int, default=7)
             s.add_argument("--text", default="Hamburgefonts")
