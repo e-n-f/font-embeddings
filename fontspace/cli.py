@@ -177,7 +177,7 @@ class Run:
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=None, lr=3e-4, scope="all", anchor=1e-2,
                  keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35, max_steps=3000,
-                 recognize=0.0, recognize_threshold=0.9, recognize_n=24):
+                 recognize=0.0, recognize_threshold=0.9, recognize_n=24, rotate=0.0):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -204,6 +204,10 @@ class Run:
         confidence (or as much as it reads the shared drawing, if less).  With a
         low keep, that lets the specimen's quirks spread to letters it lacks for as
         long as they stay legible.
+
+        rotate lends the specimen's b, d, n and 6, turned through 180 degrees, to the q,
+        p, u and 9 it lacks (and back), as far and where the shared decoder's own
+        drawings of the pair say this design keeps to that symmetry (symmetry.py).
         """
         from .train import recon_loss
         if holdout is None:
@@ -296,6 +300,30 @@ class Run:
                 print(f"  recognize: shared drawings read at {lp_ref.exp().mean().item():.2f} on average; "
                       f"{(lp_ref.exp() < 0.5).sum().item()} below 0.5", file=sys.stderr)
 
+        hint = []
+        if rotate and len(unseen):
+            from .symmetry import hints
+            with torch.no_grad():
+                zk = zt.detach() if keep_z is None else torch.tensor(
+                    np.asarray(keep_z, np.float32), device=self.dev)
+                ref_all = torch.sigmoid(dec(zk.expand(len(slots), -1), emb(slots)))[:, 0].cpu().numpy()
+            chars = {c: i for c, i in CHAR_INDEX.items()}
+            hs = hints(ref_all, glyphs, {c for c, i in chars.items() if train[i]},
+                       {c for c, i in chars.items() if not train[i]}, tol=tol)
+            if hs:
+                print("  rotate: " + ", ".join(f"{d} (trust {t:.2f})" for _, _, _, t, d in hs), file=sys.stderr)
+            hint = [h for h in hs if h[3] > 0]
+            if hint:
+                h_idx = torch.tensor([h[0] for h in hint], device=self.dev)
+                h_img = torch.from_numpy(np.stack([h[1] for h in hint]))[:, None].to(self.dev)
+                h_w = torch.from_numpy(np.stack([h[2] for h in hint]))[:, None].to(self.dev)
+                h_t = torch.tensor([h[3] for h in hint], device=self.dev)
+
+        def rotate_loss():
+            lg = dec(zt.expand(len(h_idx), -1), emb(slots[h_idx]))
+            bce = F.binary_cross_entropy_with_logits(lg, h_img, reduction="none") * h_w
+            return (bce.flatten(1).sum(1) * h_t).mean()
+
         def recognize_loss():
             k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)
             pick = unseen[k]
@@ -352,6 +380,8 @@ class Run:
                 + 0.5 * zt.pow(2).sum() / N_GLYPHS
             if keep and len(unseen):
                 loss = loss + keep * keep_loss()
+            if hint:
+                loss = loss + rotate * rotate_loss()
             if rec is not None:
                 rl, stray = recognize_loss()
                 loss = loss + recognize * (self.RECOGNIZE_SCALE * rl + stray)
@@ -669,7 +699,8 @@ def cmd_finetune(a, run):
     forms = np.asarray(run.choose_forms(z)[0], np.int8)
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
                           keep_z=z_enc, keep_sure=a.keep_sure,
-                          recognize=a.recognize, recognize_threshold=a.recognize_threshold)
+                          recognize=a.recognize, recognize_threshold=a.recognize_threshold,
+                          rotate=a.rotate)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -922,6 +953,9 @@ def main(argv=None):
                    help="keep glyphs the specimen lacks legible as themselves, judged by RUN/recognizer.pt "
                         "(python -m fontspace.recognize); with a lower --keep (e.g. 0.2) lets the "
                         "specimen's style spread further.  Try 1 (default 0: off)")
+    s.add_argument("--rotate", type=float, default=0.0, metavar="W",
+                   help="lend the specimen's b d n 6, turned half round, to the q p u 9 it lacks (and back), "
+                        "as far as the design keeps to that symmetry (try 1)")
     s.add_argument("--recognize-threshold", type=float, default=0.9,
                    help="how sure the recogniser must stay of each such glyph (default 0.9)")
     s.add_argument("--add", action="append", default=[], metavar="ATTR=AMOUNT",
