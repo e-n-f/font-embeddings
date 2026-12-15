@@ -15,6 +15,8 @@ trusted as far as those two agree (how much of each lies within a pixel of the o
 0.98 or more in New York and Times, 0.92 to 1 in the Letter Spirit designs, 0.91 in a
 hand-lettered sign).  It says how the letter looks inside the band only: beyond it an
 ascender turned round is no descender (a b's flag serif is no foot serif for a q).
+There the letter with the same kind of end lends its own, unturned: a q's foot for a p,
+a b's top for a d, set on the stem the turned glyph has there.
 """
 from __future__ import annotations
 
@@ -23,6 +25,9 @@ import numpy as np
 from .layout import BASELINE_FRAC, CHAR_INDEX
 
 PAIRS = (("b", "q"), ("d", "p"), ("n", "u"), ("6", "9"))
+# the letter whose ascender or descender a letter's own is like (the same end, not turned):
+# a p's foot is a q's foot, a d's flag a b's
+EXTENDER = {"p": "q", "q": "p", "b": "d", "d": "b"}
 TRUST_FROM, TRUST_FULL = 0.85, 0.97    # agreement of the shared drawings: no trust .. full trust
 
 
@@ -97,5 +102,17 @@ def hints(ref, glyphs, have, want, tol=2):
             # for a q, and descenders are usually shorter); that is left to the decoder
             weight = np.zeros((r, r), bool)
             weight[max(int(band) - tol, 0):base + tol] = True
-            out.append((j, img.astype(np.float32), weight.astype(np.float32), trust, f"{src}->{dst} {best:.2f}"))
+            desc = f"{src}->{dst} {best:.2f}"
+            # the end it lacks can come from the letter with the same kind of end, set on
+            # the stem the turned glyph has there
+            k = EXTENDER.get(dst)
+            if k in have:
+                rows = slice(base + tol, r) if dst in "pq" else slice(0, max(int(band) - tol, 0))
+                mine, theirs = img[rows], glyphs[CHAR_INDEX[k]][rows]
+                if mine.sum() > 2 and theirs.sum() > 2:
+                    cx = lambda a: (a.sum(0) * np.arange(r)).sum() / a.sum()
+                    img[rows] = _shift(np.ascontiguousarray(theirs), 0, int(round(cx(mine) - cx(theirs))))
+                    weight[rows] = True
+                    desc += f" (its {'foot' if dst in 'pq' else 'top'} from {k})"
+            out.append((j, img.astype(np.float32), weight.astype(np.float32), trust, desc))
     return out
