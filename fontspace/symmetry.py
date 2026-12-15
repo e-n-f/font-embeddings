@@ -19,8 +19,8 @@ There the letter with the same kind of end lends its own, unturned: a q's foot f
 a b's top for a d, set on the stem the turned glyph has there.
 
 Two more relations are built rather than turned: an m from an n (its stems and arch,
-the counters narrowed to the width of the shared decoder's own m; or, where the n's
-right side is no plain stem, the n set at the m's right edge, for its last arch only)
+the counters narrowed to the width of the shared decoder's own m; only where the n's
+right side is a plain stem)
 and an n from an m, and an i or a j from the other's dot and stem,
 moved onto the shared decoder's stem (not the i's foot or the j's hook).  They are
 trusted as the turned ones are, and a letter that is itself only hinted (an n turned
@@ -180,12 +180,11 @@ def _centre(block, r):
 
 
 def _arches(g, ink, dst_ink, top, base, to_m):
-    """n to m: where the n's right side is a clean stem, its first stem, arch, stem, the
-    arch again and the last stem, the counters narrowed to the shared decoder's own m
-    width; otherwise (a curl, a swash) the n itself, set at the right edge of the shared
-    decoder's m, saying how its last arch and right side look and leaving the first arch
-    to the decoder.  m to n: the m's first stem and arch, then its last stem.
-    Returns (cell, weight or None for all of it), or None."""
+    """n to m: the n's first stem, arch, right stem, the arch again and the right stem
+    again, the counters narrowed to the shared decoder's own m width.  Only where the
+    n's right side is a plain stem: a curl or swash, doubled or set at the m's right
+    edge, made strange m's and pulled other letters askew.  m to n: the m's first stem
+    and arch, then its last stem.  Returns (cell, weight or None for all of it), or None."""
     r = g.shape[0]
     st = _stems(ink, top, base)
     xs, dx = np.flatnonzero(ink.any(0)), np.flatnonzero(dst_ink.any(0))
@@ -201,12 +200,7 @@ def _arches(g, ink, dst_ink, top, base, to_m):
             if cw >= 2:
                 arch = _stretch(g[:, st[0][1] + 1:st[1][0]], cw)
                 return _centre(np.concatenate([left, arch, stem, arch, stem, tail], 1), r), None
-        if x1 - x0 + 1 > dx[-1] - dx[0] + 1:
-            return None
-        shift = dx[-1] - x1
-        weight = np.zeros((r, r), np.float32)
-        weight[:, x0 + shift:] = 1
-        return _shift(np.ascontiguousarray(g), 0, int(shift)), weight
+        return None
     if len(st) != 3:
         return None
     dst = _stems(dst_ink, top, base)
