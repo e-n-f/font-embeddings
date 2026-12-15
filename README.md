@@ -406,6 +406,12 @@ from related letters it shows:
   other letters askew.
 - **n from m:** the m's first stem and arch, then its last stem.
 - **i and j** from each other's dot and stem, leaving out the i's foot and the j's hook.
+- **Q round O, G round C:** in the training fonts the O lies inside the Q and the C
+  inside the G, and their upper parts add nothing to them. The Q must have ink wherever
+  the O has, and none away from it above 70% of the O's height (50% of the C's, for the
+  G); the tail, spur and bar are free below. The O is the specimen's, or else the
+  fine-tuned decoder's own as it goes, so a specimen with no round capitals still gets a
+  Q that matches whatever O it is given.
 
 A letter that is itself only hinted can lend itself on (an n turned from a u can give
 an m its stems and arch). Each relation is trusted only as far as
