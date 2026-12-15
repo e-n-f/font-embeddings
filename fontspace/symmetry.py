@@ -18,9 +18,10 @@ ascender turned round is no descender (a b's flag serif is no foot serif for a q
 There the letter with the same kind of end lends its own, unturned: a q's foot for a p,
 a b's top for a d, set on the stem the turned glyph has there.
 
-Two more relations are built rather than turned: an m from an n (its first stem, then
-the rest of it, arch and right side, twice, squeezed to the width of the shared
-decoder's own m) and an n from an m, and an i or a j from the other's dot and stem,
+Two more relations are built rather than turned: an m from an n (its stems and arch,
+the counters narrowed to the width of the shared decoder's own m; or, where the n's
+right side is no plain stem, the n set at the m's right edge, for its last arch only)
+and an n from an m, and an i or a j from the other's dot and stem,
 moved onto the shared decoder's stem (not the i's foot or the j's hook).  They are
 trusted as the turned ones are, and a letter that is itself only hinted (an n turned
 from a u) can lend itself on, at the product of the two trusts.
@@ -179,9 +180,13 @@ def _centre(block, r):
 
 
 def _arches(g, ink, dst_ink, top, base, to_m):
-    """n to m: the n's first stem, then the rest of it (arch and right side, whatever
-    shape that is: a curl, a foot) twice, squeezed to the shared decoder's own m width.
-    m to n: the m's first stem and arch, then its last stem.  Returns the cell or None."""
+    """n to m: where the n's right side is a clean stem, its first stem, arch, stem, the
+    arch again and the last stem, the counters narrowed to the shared decoder's own m
+    width; otherwise (a curl, a swash) the n itself, set at the right edge of the shared
+    decoder's m, saying how its last arch and right side look and leaving the first arch
+    to the decoder.  m to n: the m's first stem and arch, then its last stem.
+    Returns (cell, weight or None for all of it), or None."""
+    r = g.shape[0]
     st = _stems(ink, top, base)
     xs, dx = np.flatnonzero(ink.any(0)), np.flatnonzero(dst_ink.any(0))
     if not st or len(xs) < 3 or len(dx) < 3:
@@ -189,24 +194,26 @@ def _arches(g, ink, dst_ink, top, base, to_m):
     x0, x1 = xs[0], xs[-1]
     left = g[:, x0:st[0][1] + 1]
     if to_m:
-        width = dx[-1] - dx[0] + 1 - left.shape[1]          # what the two arches have
-        if len(st) == 2:      # a clean right stem: only the counters narrow, not the stems
+        if len(st) == 2:      # only the counters narrow, not the stems
+            width = dx[-1] - dx[0] + 1 - left.shape[1]
             stem, tail = g[:, st[1][0]:st[1][1] + 1], g[:, st[1][1] + 1:x1 + 1]
             cw = int(round((width - 2 * stem.shape[1] - tail.shape[1]) / 2))
             if cw >= 2:
                 arch = _stretch(g[:, st[0][1] + 1:st[1][0]], cw)
-                return _centre(np.concatenate([left, arch, stem, arch, stem, tail], 1), g.shape[0])
-        if width < 4:
+                return _centre(np.concatenate([left, arch, stem, arch, stem, tail], 1), r), None
+        if x1 - x0 + 1 > dx[-1] - dx[0] + 1:
             return None
-        unit = _stretch(g[:, st[0][1] + 1:x1 + 1], int(round(width / 2)))
-        return _centre(np.concatenate([left, unit, unit], 1), g.shape[0])
+        shift = dx[-1] - x1
+        weight = np.zeros((r, r), np.float32)
+        weight[:, x0 + shift:] = 1
+        return _shift(np.ascontiguousarray(g), 0, int(shift)), weight
     if len(st) != 3:
         return None
     dst = _stems(dst_ink, top, base)
     if len(dst) != 2:
         return None
     arch = _stretch(g[:, st[0][1] + 1:st[1][0]], dst[1][0] - dst[0][1] - 1)
-    return _centre(np.concatenate([left, arch, g[:, st[2][0]:x1 + 1]], 1), g.shape[0])
+    return _centre(np.concatenate([left, arch, g[:, st[2][0]:x1 + 1]], 1), r), None
 
 
 def _stem_x(ink, top, bottom):
@@ -223,7 +230,9 @@ def _dotted(g, ink, dst_ink, top, base, cut):
         return None
     out = np.zeros_like(g)
     out[:cut] = _shift(np.ascontiguousarray(g[:cut]), 0, int(round(dx - sx)))
-    return out
+    weight = np.zeros(g.shape, np.float32)
+    weight[:cut] = 1
+    return out, weight
 
 
 def built(ref, glyphs, have, want, top, base, tol, made=None):
@@ -240,22 +249,24 @@ def built(ref, glyphs, have, want, top, base, tol, made=None):
         rs, rd = _ink(ref[i], True), _ink(ref[j], True)
         if src in "mn":
             make = lambda g, ink: _arches(g, ink, rd, top, base, dst == "m")
-            weight = np.ones((r, r), np.float32)
         else:
             make = lambda g, ink: _dotted(g, ink, rd, top, base, cut)
-            weight = np.zeros((r, r), np.float32)
-            weight[:cut] = 1
-        shared = make(rs.astype(np.float32), rs)
-        if shared is None:
+        made_shared = make(rs.astype(np.float32), rs)
+        if made_shared is None:
             out.append((j, None, None, 0.0, f"{src}->{dst} (no stems)"))
             continue
-        lim = slice(None) if src in "mn" else slice(0, cut)
-        best = _agree(shared[lim] > 0.5, rd[lim])
+        shared, w = made_shared
+        w = np.ones((r, r), bool) if w is None else w > 0
+        best = _agree((shared > 0.5) & w, rd & w)
         trust = _trust(best) * given
         desc = f"{src}->{dst} {best:.2f}" + ("" if src in have else f" (from the hinted {src})")
-        img = make(source, source > 0.5) if trust else None
-        if img is None:
+        res = make(source, source > 0.5) if trust else None
+        if res is None:
             out.append((j, None, None, 0.0, desc + (" (its stems unclear)" if trust else "")))
             continue
+        img, weight = res
+        weight = np.ones((r, r), np.float32) if weight is None else weight
+        if weight.mean() < 1:
+            desc += " (its right side)" if src in "mn" else ""
         out.append((j, img.astype(np.float32), weight, trust, desc))
     return out
