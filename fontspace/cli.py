@@ -320,7 +320,10 @@ class Run:
                 h_t = torch.tensor([h[3] for h in hint], device=self.dev)
 
         def rotate_loss():
-            lg = dec(zt.expand(len(h_idx), -1), emb(slots[h_idx]))
+            # the decoder learns the hinted letters; the font's z is not moved for them,
+            # or a hint the decoder finds hard to follow (an m set from a swash n) is met
+            # by moving the whole font, which slants or reshapes letters nobody hinted
+            lg = dec(zt.detach().expand(len(h_idx), -1), emb(slots[h_idx]))
             bce = F.binary_cross_entropy_with_logits(lg, h_img, reduction="none") * h_w
             return (bce.flatten(1).sum(1) * h_t).mean()
 
