@@ -521,6 +521,18 @@ python -m fontspace finetune hit-parade-spec.png -o hit-parade.pt
 python -m fontspace decode hit-parade.pt --diffusion -o hp.png
 ```
 
+Starting from pure noise, the renderer redraws each glyph as z says fonts like this one
+look, using the decoder's glyph only for layout. It was trained beside the shared
+decoder, whose glyphs are blurry wherever fonts differ, so it takes small details such
+as serifs from z. A fine-tuned decoder's serifs, which z alone does not imply, can be
+redrawn away. `--diffusion-from T` starts instead from the decoder's glyph noised to
+level T (0 to 1; 1 is pure noise, the default). The renderer then only sharpens what the
+decoder drew. Around 0.5 is a reasonable place to start:
+
+```bash
+python -m fontspace decode hit-parade.pt --diffusion --diffusion-from 0.5 -o hp.png
+```
+
 `--seed` picks the noise. The same seed is used for every glyph and every call, so
 edits and interpolations stay comparable.
 
