@@ -300,7 +300,7 @@ class Run:
                 print(f"  recognize: shared drawings read at {lp_ref.exp().mean().item():.2f} on average; "
                       f"{(lp_ref.exp() < 0.5).sum().item()} below 0.5", file=sys.stderr)
 
-        hint = []
+        hint, cont = [], []
         if rotate and len(unseen):
             from .symmetry import hints
             with torch.no_grad():
@@ -318,13 +318,55 @@ class Run:
                 h_img = torch.from_numpy(np.stack([h[1] for h in hint]))[:, None].to(self.dev)
                 h_w = torch.from_numpy(np.stack([h[2] for h in hint]))[:, None].to(self.dev)
                 h_t = torch.tensor([h[3] for h in hint], device=self.dev)
+            from .symmetry import contains
+            cs = contains(ref_all, {c for c, i in chars.items() if train[i]},
+                          {c for c, i in chars.items() if not train[i]})
+            if cs:
+                print("  related: " + ", ".join(f"{d} (trust {t:.2f})" for *_, t, d in cs), file=sys.stderr)
+            cont = [c for c in cs if c[3] > 0]
+            if cont:
+                c_dst = torch.tensor([c[0] for c in cont], device=self.dev)
+                c_src = torch.tensor([c[1] for c in cont], device=self.dev)
+                c_seen = torch.from_numpy(train[[c[1] for c in cont]]).to(self.dev)[:, None, None, None]
+                c_frac = torch.tensor([c[2] for c in cont], device=self.dev)
+                c_t = torch.tensor([c[3] for c in cont], device=self.dev)
+                hint = hint or [None]       # turns the term on
 
         def rotate_loss():
             # the decoder learns the hinted letters; the font's z, which every letter is
             # drawn from, is left to the specimen's own glyphs
-            lg = dec(zt.detach().expand(len(h_idx), -1), emb(slots[h_idx]))
-            bce = F.binary_cross_entropy_with_logits(lg, h_img, reduction="none") * h_w
-            return (bce.flatten(1).sum(1) * h_t).mean()
+            loss = 0.0
+            if hint[0] is not None:
+                lg = dec(zt.detach().expand(len(h_idx), -1), emb(slots[h_idx]))
+                bce = F.binary_cross_entropy_with_logits(lg, h_img, reduction="none") * h_w
+                loss = (bce.flatten(1).sum(1) * h_t).mean()
+            if cont:
+                loss = loss + contain_loss()
+            return loss
+
+        def contain_loss():
+            # a Q drawn round the font's O: wherever the O has ink the Q has some within a
+            # pixel, and above the cut it has none more than a pixel from the O's.  The O
+            # is the specimen's, or the decoder's own as it is now (not pulled towards
+            # the Q: it is the Q that keeps to the O)
+            zd = zt.detach()
+            with torch.no_grad():
+                drawn = torch.sigmoid(dec(zd.expand(len(c_src), -1), emb(slots[c_src])))
+            src = torch.where(c_seen, g[c_src][:, None], drawn)
+            lg = dec(zd.expand(len(c_dst), -1), emb(slots[c_dst]))
+            r = max(1, self.res // 64)
+            si = (src > 0.5).float()
+            near = F.max_pool2d(si, 2 * r + 1, 1, r)
+            rows = torch.arange(self.res, device=self.dev, dtype=torch.float32)
+            inked = si.amax(-1)[:, 0] > 0                    # (n, rows)
+            top = torch.where(inked, rows, float(self.res)).amin(1)
+            bot = torch.where(inked, rows, -1.0).amax(1)
+            above = (rows[None] < top[:, None] + c_frac[:, None] * (bot - top)[:, None]).float()
+            need = F.binary_cross_entropy_with_logits(F.max_pool2d(lg, 2 * r + 1, 1, r),
+                                                      torch.ones_like(lg), reduction="none") * si
+            stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") \
+                * (1 - near) * above[:, None, :, None]
+            return ((need + stray).flatten(1).sum(1) * c_t).mean()
 
         def recognize_loss():
             k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)

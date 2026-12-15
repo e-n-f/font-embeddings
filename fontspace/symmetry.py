@@ -264,3 +264,35 @@ def built(ref, glyphs, have, want, top, base, tol, made=None):
             desc += " (its right side)" if src in "mn" else ""
         out.append((j, img.astype(np.float32), weight, trust, desc))
     return out
+
+
+# a letter drawn round another: over 1500 training fonts the O lies inside the Q (all of
+# its ink within a pixel of the Q's, unshifted, in 89%; 70% for another font's O) and
+# the C inside the G, and above 70% of the O's height (50% of the C's) the Q (G) has
+# no ink of its own beyond them: its tail (spur, bar) is below that
+CONTAINS = (("O", "Q", 0.7), ("C", "G", 0.5))
+
+
+def contains(ref, have, want):
+    """The letters in `want` that are drawn round another (see CONTAINS): a list of
+    (dst index, src index, cut fraction, trust, description).  The source is the
+    specimen's if it shows it, else the finetuned decoder's own as it goes, so the Q
+    keeps to whatever O the font gets.  Trusted as far as the shared decoder's own
+    drawings, at the font's starting z, keep to it."""
+    out = []
+    for src, dst, frac in CONTAINS:
+        if dst not in want:
+            continue
+        s, d = CHAR_INDEX[src], CHAR_INDEX[dst]
+        si, di = _ink(ref[s], True), _ink(ref[d], True)
+        if not si.any() or not di.any():
+            continue
+        inside = (si & _dilate(di, 1)).sum() / si.sum()
+        ys = np.flatnonzero(si.any(1))
+        cut = int(ys[0] + frac * (ys[-1] - ys[0]))
+        up = di.copy()
+        up[cut:] = False
+        near = (up & _dilate(si, 1)).sum() / max(up.sum(), 1)
+        t = _trust(min(inside, near))
+        out.append((d, s, frac, t, f"{dst} round {src}" + ("" if src in have else " (as drawn)")))
+    return out
