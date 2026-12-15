@@ -10,7 +10,9 @@ therefore lend its drawing to the other.
 How far to trust that depends on the design (a q with a spur or a tail, a b with a
 foot, ascenders longer than descenders), so each hint is measured against the shared
 decoder's own drawings of the two at the font's starting z: the turned b is shifted to
-where it best covers the shared q, it is trusted as far as those two agree (IoU), and
+where it best covers the shared q, it is trusted as far as those two agree (how much
+of each lies within a pixel of the other: 0.98 or more in New York and Times, 0.92 to 1
+in the Letter Spirit designs, 0.91 in a hand-lettered sign), and
 only where they agree (so a long ascender is not forced on a short descender).
 """
 from __future__ import annotations
@@ -20,7 +22,7 @@ import numpy as np
 from .layout import CHAR_INDEX
 
 PAIRS = (("b", "q"), ("d", "p"), ("n", "u"), ("6", "9"))
-TRUST_FROM, TRUST_FULL = 0.6, 0.85     # IoU of the shared drawings: no trust .. full trust
+TRUST_FROM, TRUST_FULL = 0.85, 0.97    # agreement of the shared drawings: no trust .. full trust
 
 
 def _shift(x, dy, dx):
@@ -48,16 +50,22 @@ def hints(ref, glyphs, have, want, tol=2):
             if src not in have or dst not in want:
                 continue
             i, j = CHAR_INDEX[src], CHAR_INDEX[dst]
-            rs, rd = ref[i][::-1, ::-1] > 0.5, ref[j] > 0.5
+            # each drawn against its own darkest ink: the shared decoder hedges, and draws
+            # a thin or unusual design faintly all over
+            rs = ref[i][::-1, ::-1] > 0.5 * max(ref[i].max(), 0.2)
+            rd = ref[j] > 0.5 * max(ref[j].max(), 0.2)
             if rs.sum() < 10 or rd.sum() < 10:
                 continue
+            rd1 = _dilate(rd, 1)
             best, at = -1.0, (0, 0)
             for dy in range(-r // 2, r // 2 + 1):
                 for dx in range(-r // 8, r // 8 + 1):
                     s = _shift(rs, dy, dx)
-                    iou = (s & rd).sum() / max((s | rd).sum(), 1)
-                    if iou > best:
-                        best, at = iou, (dy, dx)
+                    # how much of each lies within a pixel of the other (IoU would mark
+                    # a thin design down for strokes a pixel apart)
+                    agree = 0.5 * ((s & rd1).sum() / max(s.sum(), 1) + (rd & _dilate(s, 1)).sum() / rd.sum())
+                    if agree > best:
+                        best, at = agree, (dy, dx)
             trust = float(np.clip((best - TRUST_FROM) / (TRUST_FULL - TRUST_FROM), 0, 1))
             if trust == 0:
                 out.append((j, None, None, 0.0, f"{src}->{dst} {best:.2f}"))
