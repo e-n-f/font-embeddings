@@ -392,6 +392,16 @@ python -m fontspace.recognize test --run runs/base --data data
 python -m fontspace finetune specimens/helen-keller-handwriting.png --keep 0 --recognize 1 -o hk.pt
 ```
 
+`--rotate W` (experimental) lends a specimen's b, d, n and 6, turned through 180°, to the
+q, p, u and 9 it lacks, and the other way round. In the training fonts a q is a turned b
+far more often than a d is a mirrored b, because turning keeps a letter's stress. The
+turned glyph is set on the font's x-height band and used only inside it. Above or below
+the band, the letter with the same kind of end lends its own, unturned: a q's foot for a
+p, a b's top for a d. Each pair is trusted only as far as the shared decoder's own
+drawings of it agree under rotation, so a design whose q is no turned b gets no hint. In
+Hit Parade, `--keep 0 --recognize 1 --rotate 1` gives the n the u's curl and the p the
+q's foot.
+
 `decode --waist` bends the capitals the specimen lacks so that their middle bars sit as
 high as the specimen's E, F and H have them. The training fonts all bar their E within a
 narrow band around half the cap height (the lowest is 0.40), so a low-waisted design like
