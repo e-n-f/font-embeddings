@@ -11,10 +11,10 @@ How far to trust that depends on the design (a q with a spur or a tail, a b with
 foot, ascenders longer than descenders), so each hint is measured against the shared
 decoder's own drawings of the two at the font's starting z.  The turned b is put
 back on the font's x-height band (its bowl lands where a q's bowl goes), and it is
-trusted as far as those two agree (how much of each lies within a pixel of the other: 0.98 or more in New York and Times, 0.92 to 1
-in the Letter Spirit designs, 0.91 in a hand-lettered sign).  Inside the band it says
-how the whole letter looks; beyond it only where the two shared drawings agree, so a
-long ascender is not forced on a short descender.
+trusted as far as those two agree (how much of each lies within a pixel of the other:
+0.98 or more in New York and Times, 0.92 to 1 in the Letter Spirit designs, 0.91 in a
+hand-lettered sign).  It says how the letter looks inside the band only: beyond it an
+ascender turned round is no descender (a b's flag serif is no foot serif for a q).
 """
 from __future__ import annotations
 
@@ -92,11 +92,10 @@ def hints(ref, glyphs, have, want, tol=2):
                 out.append((j, None, None, 0.0, f"{src}->{dst} {best:.2f}"))
                 continue
             img = _shift(np.ascontiguousarray(glyphs[i][::-1, ::-1]), dy, 0)
-            # inside the band the turned glyph has its say everywhere; beyond it (an
-            # ascender turned into a descender, usually of another length) only where
-            # the two shared drawings agree
-            disagree = (rs & ~_dilate(rd, tol)) | (rd & ~_dilate(rs, tol))
-            weight = ~_dilate(disagree, tol)
+            # only inside the band: what lies beyond it is an ascender turned into a
+            # descender, and its end is a different thing (a b's flag serif is no foot
+            # for a q, and descenders are usually shorter); that is left to the decoder
+            weight = np.zeros((r, r), bool)
             weight[max(int(band) - tol, 0):base + tol] = True
             out.append((j, img.astype(np.float32), weight.astype(np.float32), trust, f"{src}->{dst} {best:.2f}"))
     return out
