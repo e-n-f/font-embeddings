@@ -527,11 +527,19 @@ decoder, whose glyphs are blurry wherever fonts differ, so it takes small detail
 as serifs from z. A fine-tuned decoder's serifs, which z alone does not imply, can be
 redrawn away. `--diffusion-from T` starts instead from the decoder's glyph noised to
 level T (0 to 1; 1 is pure noise, the default). The renderer then only sharpens what the
-decoder drew. Around 0.5 is a reasonable place to start:
+decoder drew. Around 0.5 is a reasonable place to start. Lower values keep more of the
+decoder's drawing:
 
 ```bash
 python -m fontspace decode hit-parade.pt --diffusion --diffusion-from 0.5 -o hp.png
 ```
+
+Fine-tuning fits the font's z along with its decoder, and z can end far from any training
+font: twice the usual length for the Perfect Dentifrice ad, which had been among Bodoni
+Oldstyle, IM Fell and Vollkorn before fine-tuning. The renderer therefore takes its style
+from the font's z before fine-tuning, saved in the `.pt`; older `.pt` files re-encode the
+specimen. It still takes its layout from the fine-tuned decoder. `--diffusion-own-z`
+uses the fine-tuned z instead.
 
 `--seed` picks the noise. The same seed is used for every glyph and every call, so
 edits and interpolations stay comparable.

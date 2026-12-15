@@ -74,6 +74,7 @@ class Run:
         from .knobs import load as load_knobs
         self.knobs = load_knobs(path)
         self.diff = None
+        self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
     def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0, start=1.0):
         from .diffusion import GlyphUNet, upgrade_state
@@ -481,6 +482,12 @@ class Run:
         res = net.cfg["res"]
         z = zt.expand(len(gids), -1)
         coarse = vae_coarse(self.model, z, gids, res)
+        # a finetuned font's z is fitted along with its decoder and can end far from any
+        # font the renderer was trained on (twice the usual length): the renderer then
+        # takes its style from the font's z before finetuning, and its layout from the
+        # finetuned decoder's glyphs
+        if self.style_z is not None and not getattr(self, "own_z", False):
+            z = torch.from_numpy(np.asarray(self.style_z, np.float32)).to(self.dev).expand(len(gids), -1)
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         x = sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
                    start=d["start"])[:, None]
@@ -521,6 +528,15 @@ def load_embedding(run, spec, chars=None, refine=0, adjust=None):
         else:
             run.apply_decoder(ft["decoder"])
             run._ft_applied = spec
+            if "z_style" in ft:
+                run.style_z = ft["z_style"].numpy()
+            elif str(ft.get("source", "")).endswith(".png") and os.path.exists(ft["source"]):
+                # made before z_style was saved: the encoder's z of its specimen
+                sg, sm = slice_specimen(Image.open(ft["source"]), run.res)
+                for c in ft.get("holdout", "") or "":
+                    if c in CHAR_INDEX:
+                        sm[CHAR_INDEX[c]] = False
+                run.style_z = run.encode(sg, sm)[0]
         return ft["z"].numpy()
     glyphs, mask = slice_specimen(Image.open(spec), run.res)
     if chars:
@@ -747,6 +763,7 @@ def cmd_finetune(a, run):
                           recognize=a.recognize, recognize_threshold=a.recognize_threshold,
                           rotate=a.rotate)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
+                    z_style=torch.from_numpy(np.asarray(z_enc, np.float32)),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
 
@@ -975,6 +992,9 @@ def main(argv=None):
         s.add_argument("--guidance", type=float, default=2.0,
                        help="diffusion: >1 exaggerates what is specific to the font")
         s.add_argument("--diffusion-steps", type=int, default=25)
+        s.add_argument("--diffusion-own-z", action="store_true",
+                       help="diffusion on a finetuned .pt: take style from its finetuned z, not its "
+                            "z before finetuning (the finetuned z can be far from any training font)")
         s.add_argument("--diffusion-from", type=float, default=1.0, metavar="T",
                        help="diffusion: start from the decoder's glyph noised to T (0-1) rather than "
                             "from pure noise, keeping more of what it drew (try 0.5 with --decoder or a finetuned font)")
@@ -1049,6 +1069,7 @@ def main(argv=None):
         run._ft_applied = a.decoder
     if getattr(a, "diffusion", None) is not None:
         run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed, a.diffusion_from)
+        run.own_z = a.diffusion_own_z
     globals()["cmd_" + a.cmd](a, run)
 
 
