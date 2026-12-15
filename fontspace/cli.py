@@ -178,7 +178,7 @@ class Run:
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=None, lr=3e-4, scope="all", anchor=1e-2,
                  keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35, max_steps=3000,
-                 recognize=0.0, recognize_threshold=0.9, recognize_n=24, rotate=0.0, fix_z=False):
+                 recognize=0.0, recognize_threshold=0.9, recognize_n=24, rotate=0.0):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -222,10 +222,8 @@ class Run:
             p.requires_grad_(n in names)
         init = {n: params[n].detach().clone() for n in names}
         zt = torch.tensor(np.asarray(z, np.float32), device=self.dev, requires_grad=True)
-        # fix_z: the font stays where the encoder put it, among the fonts it resembles,
-        # and only the decoder adapts (z moved with it can end far from any font)
         opt = torch.optim.Adam([{"params": [params[n] for n in names], "lr": lr},
-                                {"params": [zt], "lr": 0.0 if fix_z else lr * 10}])
+                                {"params": [zt], "lr": lr * 10}])
         train, held = mask & ~holdout, mask & holdout
         g = torch.from_numpy(glyphs).float().to(self.dev)
         tr = torch.from_numpy(np.flatnonzero(train)).to(self.dev)
@@ -763,7 +761,7 @@ def cmd_finetune(a, run):
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
                           keep_z=z_enc, keep_sure=a.keep_sure,
                           recognize=a.recognize, recognize_threshold=a.recognize_threshold,
-                          rotate=a.rotate, fix_z=a.fix_z)
+                          rotate=a.rotate)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     z_style=torch.from_numpy(np.asarray(z_enc, np.float32)),
                     source=a.specimen, holdout=a.holdout or ""), a.out)
@@ -1023,8 +1021,6 @@ def main(argv=None):
                    help="keep glyphs the specimen lacks legible as themselves, judged by RUN/recognizer.pt "
                         "(python -m fontspace.recognize); with a lower --keep (e.g. 0.2) lets the "
                         "specimen's style spread further.  Try 1 (default 0: off)")
-    s.add_argument("--fix-z", action="store_true",
-                   help="keep the font's z where the encoder (and refining) put it; only the decoder adapts")
     s.add_argument("--related", "--rotate", dest="rotate", type=float, default=0.0, metavar="W",
                    help="draw letters the specimen lacks from related ones it shows: q p u 9 from b d n 6 "
                         "turned half round (and back), m from n (and back), j from i (and back), as far as "
