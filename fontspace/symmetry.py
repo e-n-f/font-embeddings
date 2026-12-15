@@ -17,6 +17,13 @@ hand-lettered sign).  It says how the letter looks inside the band only: beyond 
 ascender turned round is no descender (a b's flag serif is no foot serif for a q).
 There the letter with the same kind of end lends its own, unturned: a q's foot for a p,
 a b's top for a d, set on the stem the turned glyph has there.
+
+Two more relations are built rather than turned: an m from an n (its first stem, then
+the rest of it, arch and right side, twice, squeezed to the width of the shared
+decoder's own m) and an n from an m, and an i or a j from the other's dot and stem,
+moved onto the shared decoder's stem (not the i's foot or the j's hook).  They are
+trusted as the turned ones are, and a letter that is itself only hinted (an n turned
+from a u) can lend itself on, at the product of the two trusts.
 """
 from __future__ import annotations
 
@@ -42,6 +49,24 @@ def _shift(x, dy, dx):
 def _dilate(b, r):
     from scipy import ndimage
     return ndimage.binary_dilation(b, iterations=r) if r else b
+
+
+def _ink(g, rel):
+    """Where a drawing has ink: the specimen's at 50%, the shared decoder's against its
+    own darkest ink (it hedges, and draws a thin or unusual design faintly all over)."""
+    return g > (0.5 * max(g.max(), 0.2) if rel else 0.5)
+
+
+def _agree(a, b):
+    """How much of each lies within a pixel of the other (IoU would mark a thin design
+    down for strokes a pixel apart), allowing the two to sit a little differently."""
+    b1 = _dilate(b, 1)
+    return max(0.5 * ((s & b1).sum() / max(s.sum(), 1) + (b & _dilate(s, 1)).sum() / max(b.sum(), 1))
+               for s in (_shift(a, ey, ex) for ey in range(-2, 3) for ex in range(-2, 3)))
+
+
+def _trust(agree):
+    return float(np.clip((agree - TRUST_FROM) / (TRUST_FULL - TRUST_FROM), 0, 1))
 
 
 def _band_top(ref, glyphs, have, chars, base):
@@ -86,13 +111,8 @@ def hints(ref, glyphs, have, want, tol=2):
             rd = ref[j] > 0.5 * max(ref[j].max(), 0.2)
             if rs.sum() < 10 or rd.sum() < 10:
                 continue
-            # how much of each lies within a pixel of the other (IoU would mark a thin
-            # design down for strokes a pixel apart), allowing the pair to sit a little
-            # differently
-            rd1 = _dilate(rd, 1)
-            best = max(0.5 * ((s & rd1).sum() / max(s.sum(), 1) + (rd & _dilate(s, 1)).sum() / rd.sum())
-                       for s in (_shift(rs, ey, ex) for ey in range(-2, 3) for ex in range(-2, 3)))
-            trust = float(np.clip((best - TRUST_FROM) / (TRUST_FULL - TRUST_FROM), 0, 1))
+            best = _agree(rs, rd)
+            trust = _trust(best)
             if trust == 0:
                 out.append((j, None, None, 0.0, f"{src}->{dst} {best:.2f}"))
                 continue
@@ -115,4 +135,127 @@ def hints(ref, glyphs, have, want, tol=2):
                     weight[rows] = True
                     desc += f" (its {'foot' if dst in 'pq' else 'top'} from {k})"
             out.append((j, img.astype(np.float32), weight.astype(np.float32), trust, desc))
+    if bands["lower"] is not None:
+        # a letter hinted whole (an n turned from a u) can lend itself on in turn
+        lent = {CHAR_INDEX[c]: c for c in "nmij"}
+        made = {lent[j]: (img, t) for j, img, w, t, _ in out if img is not None and j in lent}
+        out += built(ref, glyphs, have, want, int(round(bands["lower"])), base, tol, made)
+    return out
+
+
+# ---- letters built from others: an m from an n's stems and arch, an n from an m's;
+# an i or a j from the other's dot and stem
+
+def _stems(ink, top, base):
+    """Column runs [(x0, x1)] that are stems: inked down most of the band."""
+    frac = ink[top:base].mean(0)
+    v = np.r_[False, frac > 0.7, False].astype(int)
+    d = np.diff(v)
+    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1) - 1))
+
+
+def _stretch(cols, w):
+    """Resample a block of columns [r, k] to w columns."""
+    k = cols.shape[1]
+    if k == 0 or w <= 0:
+        return cols[:, :0]
+    xs = (np.arange(w) + 0.5) * k / w - 0.5
+    return np.stack([np.interp(xs, np.arange(k), row) for row in cols])
+
+
+def _centre(block, r):
+    """Set a block [r, w] in a cell, centred across by its ink (as the specimen does)."""
+    out = np.zeros((r, r), block.dtype)
+    xs = np.flatnonzero(block.max(0) > 0.25)
+    if not len(xs):
+        return out
+    block = block[:, xs[0]:xs[-1] + 1]
+    w = block.shape[1]
+    if w > r:
+        block = block[:, (w - r) // 2:(w - r) // 2 + r]; w = r
+    x0 = (r - w) // 2
+    out[:, x0:x0 + w] = block
+    return out
+
+
+def _arches(g, ink, dst_ink, top, base, to_m):
+    """n to m: the n's first stem, then the rest of it (arch and right side, whatever
+    shape that is: a curl, a foot) twice, squeezed to the shared decoder's own m width.
+    m to n: the m's first stem and arch, then its last stem.  Returns the cell or None."""
+    st = _stems(ink, top, base)
+    xs, dx = np.flatnonzero(ink.any(0)), np.flatnonzero(dst_ink.any(0))
+    if not st or len(xs) < 3 or len(dx) < 3:
+        return None
+    x0, x1 = xs[0], xs[-1]
+    left = g[:, x0:st[0][1] + 1]
+    if to_m:
+        width = dx[-1] - dx[0] + 1 - left.shape[1]          # what the two arches have
+        if len(st) == 2:      # a clean right stem: only the counters narrow, not the stems
+            stem, tail = g[:, st[1][0]:st[1][1] + 1], g[:, st[1][1] + 1:x1 + 1]
+            cw = int(round((width - 2 * stem.shape[1] - tail.shape[1]) / 2))
+            if cw >= 2:
+                arch = _stretch(g[:, st[0][1] + 1:st[1][0]], cw)
+                return _centre(np.concatenate([left, arch, stem, arch, stem, tail], 1), g.shape[0])
+        if width < 4:
+            return None
+        unit = _stretch(g[:, st[0][1] + 1:x1 + 1], int(round(width / 2)))
+        return _centre(np.concatenate([left, unit, unit], 1), g.shape[0])
+    if len(st) != 3:
+        return None
+    dst = _stems(dst_ink, top, base)
+    if len(dst) != 2:
+        return None
+    arch = _stretch(g[:, st[0][1] + 1:st[1][0]], dst[1][0] - dst[0][1] - 1)
+    return _centre(np.concatenate([left, arch, g[:, st[2][0]:x1 + 1]], 1), g.shape[0])
+
+
+def _stem_x(ink, top, bottom):
+    """Centre column of the stem between rows top and bottom."""
+    a = ink[top:bottom].astype(float)
+    return (a.sum(0) * np.arange(a.shape[1])).sum() / a.sum() if a.sum() else None
+
+
+def _dotted(g, ink, dst_ink, top, base, cut):
+    """i from j or j from i: the source above `cut` (dot and stem, not the foot or the
+    hook), moved across onto the shared decoder's own stem."""
+    sx, dx = _stem_x(ink, top, cut), _stem_x(dst_ink, top, cut)
+    if sx is None or dx is None:
+        return None
+    out = np.zeros_like(g)
+    out[:cut] = _shift(np.ascontiguousarray(g[:cut]), 0, int(round(dx - sx)))
+    return out
+
+
+def built(ref, glyphs, have, want, top, base, tol, made=None):
+    """made: {char: (image, trust)} for letters the specimen lacks but another hint draws."""
+    made = made or {}
+    r = ref.shape[-1]
+    cut = base - 2 * tol            # above an i's foot serif and a j's turn
+    out = []
+    for src, dst in (("n", "m"), ("m", "n"), ("i", "j"), ("j", "i")):
+        if (src not in have and src not in made) or dst not in want:
+            continue
+        i, j = CHAR_INDEX[src], CHAR_INDEX[dst]
+        source, given = (glyphs[i], 1.0) if src in have else made[src]
+        rs, rd = _ink(ref[i], True), _ink(ref[j], True)
+        if src in "mn":
+            make = lambda g, ink: _arches(g, ink, rd, top, base, dst == "m")
+            weight = np.ones((r, r), np.float32)
+        else:
+            make = lambda g, ink: _dotted(g, ink, rd, top, base, cut)
+            weight = np.zeros((r, r), np.float32)
+            weight[:cut] = 1
+        shared = make(rs.astype(np.float32), rs)
+        if shared is None:
+            out.append((j, None, None, 0.0, f"{src}->{dst} (no stems)"))
+            continue
+        lim = slice(None) if src in "mn" else slice(0, cut)
+        best = _agree(shared[lim] > 0.5, rd[lim])
+        trust = _trust(best) * given
+        desc = f"{src}->{dst} {best:.2f}" + ("" if src in have else f" (from the hinted {src})")
+        img = make(source, source > 0.5) if trust else None
+        if img is None:
+            out.append((j, None, None, 0.0, desc + (" (its stems unclear)" if trust else "")))
+            continue
+        out.append((j, img.astype(np.float32), weight, trust, desc))
     return out

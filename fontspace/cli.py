@@ -311,7 +311,7 @@ class Run:
             hs = hints(ref_all, glyphs, {c for c, i in chars.items() if train[i]},
                        {c for c, i in chars.items() if not train[i]}, tol=tol)
             if hs:
-                print("  rotate: " + ", ".join(f"{d} (trust {t:.2f})" for _, _, _, t, d in hs), file=sys.stderr)
+                print("  related: " + ", ".join(f"{d} (trust {t:.2f})" for _, _, _, t, d in hs), file=sys.stderr)
             hint = [h for h in hs if h[3] > 0]
             if hint:
                 h_idx = torch.tensor([h[0] for h in hint], device=self.dev)
@@ -953,9 +953,10 @@ def main(argv=None):
                    help="keep glyphs the specimen lacks legible as themselves, judged by RUN/recognizer.pt "
                         "(python -m fontspace.recognize); with a lower --keep (e.g. 0.2) lets the "
                         "specimen's style spread further.  Try 1 (default 0: off)")
-    s.add_argument("--rotate", type=float, default=0.0, metavar="W",
-                   help="lend the specimen's b d n 6, turned half round, to the q p u 9 it lacks (and back), "
-                        "as far as the design keeps to that symmetry (try 1)")
+    s.add_argument("--related", "--rotate", dest="rotate", type=float, default=0.0, metavar="W",
+                   help="draw letters the specimen lacks from related ones it shows: q p u 9 from b d n 6 "
+                        "turned half round (and back), m from n (and back), j from i (and back), as far as "
+                        "the design keeps to each relation (try 1)")
     s.add_argument("--recognize-threshold", type=float, default=0.9,
                    help="how sure the recogniser must stay of each such glyph (default 0.9)")
     s.add_argument("--add", action="append", default=[], metavar="ATTR=AMOUNT",
