@@ -76,7 +76,7 @@ class Run:
         self.diff = None
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
-    def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0, start=1.0):
+    def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0, start=None):
         from .diffusion import GlyphUNet, upgrade_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
@@ -490,12 +490,21 @@ class Run:
             z = torch.from_numpy(np.asarray(self.style_z, np.float32)).to(self.dev).expand(len(gids), -1)
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         x = sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
-                   start=d["start"])[:, None]
+                   start=self.diffusion_start())[:, None]
         if cell != res:
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
         if sharpen != 1.0:   # steepen the edge profile around 50% ink
             x = torch.sigmoid((x - 0.5) * 8 * sharpen)
         return x[:, 0].cpu().numpy()
+
+    def diffusion_start(self):
+        """--diffusion-from, or by default 0.4 for a finetuned decoder (its glyphs are the
+        best evidence of the font, and the renderer redraws away what z alone does not
+        imply) and pure noise otherwise."""
+        start = self.diff["start"]
+        if start is None:
+            start = 0.4 if getattr(self, "_ft_applied", None) not in (None, "(blend)") else 1.0
+        return start
 
     def lookup(self, name):
         if self.library is None:
@@ -995,9 +1004,10 @@ def main(argv=None):
         s.add_argument("--diffusion-own-z", action="store_true",
                        help="diffusion on a finetuned .pt: take style from its finetuned z, not its "
                             "z before finetuning (the finetuned z can be far from any training font)")
-        s.add_argument("--diffusion-from", type=float, default=1.0, metavar="T",
+        s.add_argument("--diffusion-from", type=float, default=None, metavar="T",
                        help="diffusion: start from the decoder's glyph noised to T (0-1) rather than "
-                            "from pure noise, keeping more of what it drew (try 0.5 with --decoder or a finetuned font)")
+                            "from pure noise (1), keeping more of what it drew; default 0.4 with a finetuned "
+                            "font or --decoder, else 1")
         s.add_argument("--seed", type=int, default=0)
         s.add_argument("--decoder", metavar="FONT.pt",
                        help="draw with a fine-tuned font's decoder (e.g. for edits of that font)")

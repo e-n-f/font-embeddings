@@ -526,12 +526,15 @@ look, using the decoder's glyph only for layout. It was trained beside the share
 decoder, whose glyphs are blurry wherever fonts differ, so it takes small details such
 as serifs from z. A fine-tuned decoder's serifs, which z alone does not imply, can be
 redrawn away. `--diffusion-from T` starts instead from the decoder's glyph noised to
-level T (0 to 1; 1 is pure noise, the default). The renderer then only sharpens what the
-decoder drew. Around 0.5 is a reasonable place to start. Lower values keep more of the
-decoder's drawing:
+level T (0 to 1; 1 is pure noise). The renderer then only sharpens what the decoder
+drew. A fine-tuned
+`.pt` (or `--decoder`) starts at 0.4 by default: its decoder's glyphs are the best
+evidence of the font, and for designs the training set barely covers (the tall, narrow
+Beatles' Hits subtitle) starting from noise redraws them as something more ordinary.
+Plain embeddings start from pure noise. Lower values keep more of the decoder's drawing:
 
 ```bash
-python -m fontspace decode hit-parade.pt --diffusion --diffusion-from 0.5 -o hp.png
+python -m fontspace decode hit-parade.pt --diffusion --diffusion-from 0.3 -o hp.png
 ```
 
 Fine-tuning fits the font's z along with its decoder, and z can end far from any training
