@@ -12,8 +12,14 @@ decoded capitals the specimen lacks, and bends those capitals vertically, so tha
 height the decoder put its bars at moves to the specimen's.  The bend is piecewise
 linear and leaves alone the bands a stroke wide at the baseline, at cap height and
 around the bar itself, so horizontal strokes keep their thickness; what stretches or
-shrinks are the open parts between them.  Bowls (B, P, R), junctions (K, Y) and spines
-(S) move with the bars.
+shrinks are the open parts between them.
+
+Only the letters with a bar across the waist are bent (A E F H).  In Manifesto, the
+face of the Malenia titles, the low bars do not go with low bowls or joins: its B has
+a small upper bowl over a large lower one (bending the B down squashed the wrong
+bowl), and the bowls of P and R, the bar of G, the junctions of K, X and Y and the
+spine of S sit where they do in other fonts; bending K and X down also broke their
+strokes apart.
 """
 from __future__ import annotations
 
@@ -23,9 +29,9 @@ from scipy.interpolate import PchipInterpolator
 
 from .layout import CHAR_INDEX
 
-# the capitals whose bars, bowls, junctions or spines sit at the waist; the others (O,
-# V, T, ...) have nothing there to move, and bending them only kinks their strokes
-CAPS = "ABEFGHKPRSXY"
+# the capitals with a bar across the waist; the others have nothing there that follows
+# the bars (see above), and bending them only kinks their strokes
+CAPS = "AEFH"
 BARRED = "EFH"
 
 

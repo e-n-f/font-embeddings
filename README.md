@@ -425,8 +425,9 @@ high as the specimen's E, F and H have them. The training fonts all bar their E 
 narrow band around half the cap height (the lowest is 0.40), so a low-waisted design like
 the Malenia titles (0.24) is beyond what fine-tuning carries from the E to the F and H.
 The bend is applied after decoding and is piecewise: the baseline, cap-height and bar
-strokes keep their thickness. It applies only to letters with something at the waist
-(A B E F G H K P R S X Y). With no argument it measures the specimen the font was made
+strokes keep their thickness. It applies only to letters with a bar at the waist (A E F H): in Manifesto, the face of
+the Malenia titles, B has a small upper bowl over a large lower one, and P, R, G, K, X, Y
+and S sit as in other fonts. With no argument it measures the specimen the font was made
 from; you can also pass a specimen.
 
 ```bash
