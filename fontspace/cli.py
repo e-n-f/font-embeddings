@@ -329,6 +329,11 @@ class Run:
                 c_dst = torch.tensor([c[0] for c in cont], device=self.dev)
                 c_src = torch.tensor([c[1] for c in cont], device=self.dev)
                 c_seen = torch.from_numpy(train[[c[1] for c in cont]]).to(self.dev)[:, None, None, None]
+                # an O the specimen lacks: the shared decoder's, at the font's starting z.
+                # Not the finetuned decoder's own as it goes: Q and O share most of the
+                # decoder, so pulling the Q to the O moved the O too, and the two chased
+                # each other into a broken ring (Strand)
+                c_ref = torch.from_numpy(ref_all[[c[1] for c in cont]])[:, None].to(self.dev)
                 c_frac = torch.tensor([c[2] for c in cont], device=self.dev)
                 c_t = torch.tensor([c[3] for c in cont], device=self.dev)
                 hint = hint or [None]       # turns the term on
@@ -348,12 +353,9 @@ class Run:
         def contain_loss():
             # a Q drawn round the font's O: wherever the O has ink the Q has some within a
             # pixel, and above the cut it has none more than a pixel from the O's.  The O
-            # is the specimen's, or the decoder's own as it is now (not pulled towards
-            # the Q: it is the Q that keeps to the O)
+            # is the specimen's, or else the shared decoder's (see c_ref)
             zd = zt.detach()
-            with torch.no_grad():
-                drawn = torch.sigmoid(dec(zd.expand(len(c_src), -1), emb(slots[c_src])))
-            src = torch.where(c_seen, g[c_src][:, None], drawn)
+            src = torch.where(c_seen, g[c_src][:, None], c_ref)
             lg = dec(zd.expand(len(c_dst), -1), emb(slots[c_dst]))
             r = max(1, self.res // 64)
             si = (src > 0.5).float()
