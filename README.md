@@ -412,6 +412,9 @@ from related letters it shows:
   curl or swash, doubled or set at the m's right edge, made strange m's and pulled
   other letters askew.
 - **n from m:** the m's first stem and arch, then its last stem.
+- **r from n:** the n's first stem and the top of its arch, as wide as the shared
+  decoder's r; its terminal is left free. On Dunstable–Luton this set the r upright
+  like the n, where it had leaned.
 - **i and j** from each other's dot and stem, leaving out the i's foot and the j's hook.
 - **Q round O, G round C:** in the training fonts the O lies inside the Q and the C
   inside the G, and their upper parts add nothing to them. The Q must have ink wherever

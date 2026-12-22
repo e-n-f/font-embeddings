@@ -1092,7 +1092,7 @@ def main(argv=None):
                         "a low --keep (try 1)")
     s.add_argument("--related", "--rotate", dest="rotate", type=float, default=0.0, metavar="W",
                    help="draw letters the specimen lacks from related ones it shows: q p u 9 from b d n 6 "
-                        "turned half round (and back), m from n (and back), j from i (and back), as far as "
+                        "turned half round (and back), m from n (and back), r from n, j from i (and back), as far as "
                         "the design keeps to each relation (try 1)")
     s.add_argument("--recognize-threshold", type=float, default=0.9,
                    help="how sure the recogniser must stay of each such glyph (default 0.9)")
