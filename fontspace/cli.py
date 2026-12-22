@@ -331,9 +331,9 @@ class Run:
                 r_idx = torch.tensor(r_idx, device=self.dev)
                 rr = torch.arange(self.res, device=self.dev, dtype=torch.float32)
                 # rows a glyph's ink must reach into; none where it has no ascender (descender)
-                r_upm = (rr[None] <= torch.tensor(r_up, device=self.dev)[:, None]).float()
-                r_dnm = (rr[None] >= torch.tensor(r_down, device=self.dev)[:, None]).float() \
-                    * (torch.tensor(r_down, device=self.dev) >= 0).float()[:, None]
+                f32 = lambda v: torch.tensor(np.asarray(v, np.float32), device=self.dev)   # MPS has no float64
+                r_upm = (rr[None] <= f32(r_up)[:, None]).float()
+                r_dnm = (rr[None] >= f32(r_down)[:, None]).float() * (f32(r_down) >= 0).float()[:, None]
                 print(f"  reach: {len(r_idx)} glyphs keep their ascenders or descenders", file=sys.stderr)
 
         hint, cont = [], []
