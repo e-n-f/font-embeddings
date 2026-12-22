@@ -214,8 +214,9 @@ def _arches(g, ink, dst_ink, top, base, to_m):
 
 def _shoulder(g, ink, dst_ink, top, base):
     """n to r: the n's first stem and the start of its arch, cut before its right stem
-    and to the width of the shared decoder's own r, set where that r is.  Only that is
-    weighted: the r's terminal (a ball, a flag, a droop) is its own."""
+    and to the width of the shared decoder's own r, set where that r is.  Only the stem
+    and the top of the arch are weighted: the r's terminal (a ball, a flag, a droop) is
+    its own."""
     st = _stems(ink, top, base)
     xs, dx = np.flatnonzero(ink.any(0)), np.flatnonzero(dst_ink.any(0))
     if len(st) != 2 or len(xs) < 3 or len(dx) < 3:
@@ -229,7 +230,11 @@ def _shoulder(g, ink, dst_ink, top, base):
     weight = np.zeros(g.shape, np.float32)
     w = min(w, r - dx[0])
     out[:, dx[0]:dx[0] + w] = g[:, x0:x0 + w]
-    weight[:, dx[0]:dx[0] + w] = 1
+    # the stem whole, the arch only near the top of the band: further down it is
+    # turning towards the n's right stem, which no r has (Dunstable: a grey blob)
+    s1 = dx[0] + st[0][1] - x0 + 1
+    weight[:, dx[0]:s1] = 1
+    weight[:top + int(0.4 * (base - top)), s1:dx[0] + w] = 1
     return out, weight
 
 
