@@ -392,6 +392,13 @@ python -m fontspace.recognize test --run runs/base --data data
 python -m fontspace finetune specimens/helen-keller-handwriting.png --keep 0 --recognize 1 -o hk.pt
 ```
 
+`--reach W` keeps the ascenders and descenders of the letters the specimen lacks. Each
+must reach at least half as far above the x-height, or below the baseline, as the shared
+decoder draws it; its shape is otherwise free, so a short ascender in the specimen can
+still spread. It is meant for a low `--keep`: with `--keep 0`, the Ray Guns button's q
+(it shows no letter with a q-like descender) became its double-storey a, stopping at the
+baseline, and `--reach 1` gave it back its descender.
+
 `--related W` (experimental; also spelled `--rotate`) draws letters the specimen lacks
 from related letters it shows:
 
