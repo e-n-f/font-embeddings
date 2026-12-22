@@ -21,7 +21,9 @@ a b's top for a d, set on the stem the turned glyph has there.
 Two more relations are built rather than turned: an m from an n (its stems and arch,
 the counters narrowed to the width of the shared decoder's own m; only where the n's
 right side is a plain stem)
-and an n from an m, and an i or a j from the other's dot and stem,
+and an n from an m, an r from an n (the n's first stem and the start of its arch, as
+wide as the shared decoder's own r, the r's terminal left free), and an i or a j from
+the other's dot and stem,
 moved onto the shared decoder's stem (not the i's foot or the j's hook).  They are
 trusted as the turned ones are, and a letter that is itself only hinted (an n turned
 from a u) can lend itself on, at the product of the two trusts.
@@ -210,6 +212,27 @@ def _arches(g, ink, dst_ink, top, base, to_m):
     return _centre(np.concatenate([left, arch, g[:, st[2][0]:x1 + 1]], 1), r), None
 
 
+def _shoulder(g, ink, dst_ink, top, base):
+    """n to r: the n's first stem and the start of its arch, cut before its right stem
+    and to the width of the shared decoder's own r, set where that r is.  Only that is
+    weighted: the r's terminal (a ball, a flag, a droop) is its own."""
+    st = _stems(ink, top, base)
+    xs, dx = np.flatnonzero(ink.any(0)), np.flatnonzero(dst_ink.any(0))
+    if len(st) != 2 or len(xs) < 3 or len(dx) < 3:
+        return None
+    x0 = xs[0]
+    w = min(st[1][0], x0 + dx[-1] - dx[0] + 1) - x0
+    if w <= st[0][1] - x0 + 1:
+        return None
+    r = g.shape[0]
+    out = np.zeros_like(g)
+    weight = np.zeros(g.shape, np.float32)
+    w = min(w, r - dx[0])
+    out[:, dx[0]:dx[0] + w] = g[:, x0:x0 + w]
+    weight[:, dx[0]:dx[0] + w] = 1
+    return out, weight
+
+
 def _stem_x(ink, top, bottom):
     """Centre column of the stem between rows top and bottom."""
     a = ink[top:bottom].astype(float)
@@ -235,13 +258,15 @@ def built(ref, glyphs, have, want, top, base, tol, made=None):
     r = ref.shape[-1]
     cut = base - 2 * tol            # above an i's foot serif and a j's turn
     out = []
-    for src, dst in (("n", "m"), ("m", "n"), ("i", "j"), ("j", "i")):
+    for src, dst in (("n", "m"), ("m", "n"), ("n", "r"), ("i", "j"), ("j", "i")):
         if (src not in have and src not in made) or dst not in want:
             continue
         i, j = CHAR_INDEX[src], CHAR_INDEX[dst]
         source, given = (glyphs[i], 1.0) if src in have else made[src]
         rs, rd = _ink(ref[i], True), _ink(ref[j], True)
-        if src in "mn":
+        if dst == "r":
+            make = lambda g, ink: _shoulder(g, ink, rd, top, base)
+        elif src in "mn":
             make = lambda g, ink: _arches(g, ink, rd, top, base, dst == "m")
         else:
             make = lambda g, ink: _dotted(g, ink, rd, top, base, cut)
@@ -261,7 +286,7 @@ def built(ref, glyphs, have, want, top, base, tol, made=None):
         img, weight = res
         weight = np.ones((r, r), np.float32) if weight is None else weight
         if weight.mean() < 1:
-            desc += " (its right side)" if src in "mn" else ""
+            desc += " (its right side)" if src in "mn" and dst != "r" else ""
         out.append((j, img.astype(np.float32), weight, trust, desc))
     return out
 
