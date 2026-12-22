@@ -65,6 +65,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | beatles-hits.png | the condensed sans subtitle "The Beatles' Hits" from a record cover, with its very tall x-height (0.81 of the cap height): B H T a e h i l s t ' (the paper's uneven light evened out first; each the most typical of its occurrences, every line scaled to one cap height) |
 | strand-theater-sign.png | the white channel letters of a Strand theater sign, squared-off with an angular S: S a d n r t (each letter's whole white silhouette, its visible sides included, with the rivets, neon tubes and dents filled in and the counters of a and d kept; one cap height for all) |
 | ray-guns-button.png | the heavy sans (probably Koloss) of a "Ray Guns are not Just the Future" button, with its t whose crossbar is a flag sloping off the top of the stem: F G J R a e h n o r s t u y (from a crisp upscale of a small photo; each the most typical of its occurrences, every line scaled to one x-height, x-height 0.75 of the cap height) |
+| maple-sugar-comic.png | hand lettering from the word balloons of a 1950s comic panel ("This maple sugar is dreamy..."): A C D E F G H I L M N O P R S T U V W Y and " ' , . (each the most typical of its occurrences, every line scaled to one cap height; the I is the plain one of the words, not the crossbarred one the letterer kept for the pronoun) |
 
 `finetune` notes: plain fonts whose lowercase grows feet or serifs (Series D) do better with
 `--keep-sure 0.5`. Broadway Melody's B and M are title swashes: finetune with `--holdout BM`, or every
