@@ -352,7 +352,21 @@ class Run:
                     np.asarray(keep_z, np.float32), device=self.dev)
                 w_solid = (torch.sigmoid(dec(zk.expand(len(unseen), -1), emb(slots[unseen])))[:, 0]
                            > 0.5).cpu().numpy()
-            w_stats = [0, 0]        # pieces bridged, glyph drawings checked
+            # the closed counters of each letter and figure (an O's, an e's eye):
+            # background not reached from the edge, of a few pixels at least.  Not a 4's
+            # (many are open at the top) nor a symbol's: a $ whose bar does not cross
+            # its S, or an @ with an open tail, are designs, not breaks
+            char_of_idx = {i: c for c, i in CHAR_INDEX.items()}
+            w_holes = []
+            for u, sd in zip(unseen.tolist(), w_solid):
+                if not char_of_idx[u].isalnum() or char_of_idx[u] == "4":
+                    w_holes.append([])
+                    continue
+                bl, nb = ndimage.label(~sd)
+                edge = set(np.unique(np.concatenate([bl[0], bl[-1], bl[:, 0], bl[:, -1]]))) - {0}
+                w_holes.append([bl == b for b in range(1, nb + 1)
+                                if b not in edge and (bl == b).sum() >= max(3, self.res ** 2 // 500)])
+            w_stats = [0, 0]        # pieces joined or counters closed, glyph drawings checked
 
         hint, cont = [], []
         if rotate and len(unseen):
@@ -463,18 +477,28 @@ class Run:
                         far, torch.ones_like(far), reduction="none") * has.float()).sum() / len(k)
             return loss
 
+        def geodesic(a, road, conn):
+            """Steps from `a` to each pixel of `road`, moving through `road`."""
+            dist = np.full(a.shape, np.inf, np.float32)
+            dist[a] = 0
+            front, t = a, 0
+            while front.any():
+                t += 1
+                front = ndimage.binary_dilation(front, conn) & road & ~np.isfinite(dist)
+                dist[front] = t
+            return dist
+
         def whole_loss():
             k = torch.randperm(len(unseen), generator=rng)[:whole_n]
             lg = dec(zt.expand(len(k), -1), emb(slots[unseen[k.to(self.dev)]]))[:, 0]
             eight = np.ones((3, 3), bool)
+            four = ndimage.generate_binary_structure(2, 1)
             want = np.zeros(lg.shape, np.float32)
             ink = (lg.detach() > 0).cpu().numpy()
             for j, u in enumerate(k.tolist()):
                 lab, n = ndimage.label(ink[j], eight)
-                if n < 2:
-                    continue
                 sz = np.bincount(lab.ravel())[1:]
-                big = 1 + int(sz.argmax())
+                big = 1 + int(sz.argmax()) if n else 0
                 main = lab == big
                 for q in range(1, n + 1):
                     if q == big or sz[q - 1] < 3:      # specks are left to keep and recognize
@@ -484,22 +508,28 @@ class Run:
                     rl, _ = ndimage.label(road, eight)
                     if rl[main][0] != rl[piece][0]:
                         continue        # drawn apart by the shared decoder too
-                    # geodesic distance from each end through the shared drawing; the
-                    # shortest ways between them are where the two sum to their least
-                    d = []
-                    for a in (main, piece):
-                        dist = np.full(a.shape, np.inf, np.float32)
-                        dist[a] = 0
-                        front, t = a, 0
-                        while front.any():
-                            t += 1
-                            nxt = ndimage.binary_dilation(front, eight) & road & ~np.isfinite(dist)
-                            dist[nxt] = t
-                            front = nxt
-                        d.append(dist)
-                    tot = d[0] + d[1]
+                    # the shortest ways between them through the shared drawing are
+                    # where the distances from each end sum to their least
+                    tot = geodesic(main, road, eight) + geodesic(piece, road, eight)
                     way = (tot <= tot.min() + 1) & ~main & ~piece
                     want[j] = np.maximum(want[j], ndimage.binary_dilation(way, eight))
+                    w_stats[0] += 1
+                # a counter the shared drawing closes that this one lets out to the edge:
+                # ink where the shortest way out crosses the shared drawing's stroke
+                bg = ~ink[j]
+                edge = np.zeros_like(bg)
+                edge[[0, -1]] = edge[:, [0, -1]] = True
+                edge &= bg
+                for h in w_holes[u]:
+                    inside = h & bg
+                    if not inside.any():
+                        continue
+                    out = geodesic(edge, bg, four)
+                    if not np.isfinite(out[inside]).any():
+                        continue        # still closed
+                    tot = geodesic(inside, bg, four) + out
+                    gap = (tot <= tot.min() + 1) & w_solid[u]
+                    want[j] = np.maximum(want[j], ndimage.binary_dilation(gap, eight))
                     w_stats[0] += 1
             w_stats[1] += len(k)
             if not want.any():
@@ -532,7 +562,7 @@ class Run:
                 p = recognized()
                 msg += f", unseen read right {p.mean().item():.2f} (worst {p.min().item():.2f})"
             if whole and len(unseen) and w_stats[1]:
-                msg += f", {w_stats[0]} loose pieces in {w_stats[1]} drawings"
+                msg += f", whole: {w_stats[0]} loose pieces or open counters in {w_stats[1]} drawings"
                 w_stats[:] = [0, 0]
             print(msg, file=sys.stderr)
 
