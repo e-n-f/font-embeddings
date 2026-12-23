@@ -399,6 +399,14 @@ still spread. It is meant for a low `--keep`: with `--keep 0`, the Ray Guns butt
 (it shows no letter with a q-like descender) became its double-storey a, stopping at the
 baseline, and `--reach 1` gave it back its descender.
 
+`--whole W` keeps the letters the specimen lacks in one piece where the shared decoder
+draws them so. If the fit draws one in pieces that the shared decoder's drawing joins at
+half ink or more, it is asked for ink along the shortest way between them through that
+drawing. Pieces the shared decoder draws apart (an i's dot, `:`, `=`, `%`) are left
+alone. It is meant for a low `--keep`: with `--keep 0`, Times Semi Bold's Q tail came
+loose as a blob under the bowl, and in another run its v's foot did; `--whole 1` kept
+both attached.
+
 `--related W` (experimental; also spelled `--rotate`) draws letters the specimen lacks
 from related letters it shows:
 
