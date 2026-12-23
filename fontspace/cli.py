@@ -179,7 +179,8 @@ class Run:
 
     def finetune(self, z, glyphs, mask, holdout=None, steps=None, lr=3e-4, scope="all", anchor=1e-2,
                  keep=1.0, keep_n=16, seed=0, keep_z=None, keep_sure=0.35, max_steps=3000,
-                 recognize=0.0, recognize_threshold=0.9, recognize_n=24, rotate=0.0, reach=0.0, reach_n=16):
+                 recognize=0.0, recognize_threshold=0.9, recognize_n=24, rotate=0.0, reach=0.0, reach_n=16,
+                 whole=0.0, whole_n=16):
         """Adapt the decoder (and z) to one font's glyphs.
 
         scope "style" trains only the layers that map z to per-layer modulation
@@ -212,6 +213,13 @@ class Run:
         as the shared decoder draws it, at keep_z.  Its shape is otherwise free, and a
         short ascender may spread from the specimen, but a q cannot lose its descender to
         the specimen's a (Ray Guns), as it can with keep off.
+
+        whole keeps the glyphs the specimen lacks in one piece where the shared decoder
+        draws them so: when the fit draws a glyph in pieces that the shared decoder's
+        drawing, at keep_z, joins with at least half ink, it is asked for ink along the
+        shortest way between them through that drawing.  A Q's tail cannot come loose as a
+        blob under the bowl (Times Semi Bold), nor a v's foot; an i's dot, a colon or the
+        bars of = are drawn apart by the shared decoder too and are left alone.
 
         rotate lends the specimen's b, d, n and 6, turned through 180 degrees, to the q,
         p, u and 9 it lacks (and back), as far and where the shared decoder's own
@@ -337,6 +345,15 @@ class Run:
                 r_dnm = (rr[None] >= f32(r_down)[:, None]).float() * (f32(r_down) >= 0).float()[:, None]
                 print(f"  reach: {len(r_idx)} glyphs keep their ascenders or descenders", file=sys.stderr)
 
+        if whole and len(unseen):
+            from scipy import ndimage
+            with torch.no_grad():
+                zk = zt.detach() if keep_z is None else torch.tensor(
+                    np.asarray(keep_z, np.float32), device=self.dev)
+                w_solid = (torch.sigmoid(dec(zk.expand(len(unseen), -1), emb(slots[unseen])))[:, 0]
+                           > 0.5).cpu().numpy()
+            w_stats = [0, 0]        # pieces bridged, glyph drawings checked
+
         hint, cont = [], []
         if rotate and len(unseen):
             from .symmetry import hints
@@ -446,6 +463,51 @@ class Run:
                         far, torch.ones_like(far), reduction="none") * has.float()).sum() / len(k)
             return loss
 
+        def whole_loss():
+            k = torch.randperm(len(unseen), generator=rng)[:whole_n]
+            lg = dec(zt.expand(len(k), -1), emb(slots[unseen[k.to(self.dev)]]))[:, 0]
+            eight = np.ones((3, 3), bool)
+            want = np.zeros(lg.shape, np.float32)
+            ink = (lg.detach() > 0).cpu().numpy()
+            for j, u in enumerate(k.tolist()):
+                lab, n = ndimage.label(ink[j], eight)
+                if n < 2:
+                    continue
+                sz = np.bincount(lab.ravel())[1:]
+                big = 1 + int(sz.argmax())
+                main = lab == big
+                for q in range(1, n + 1):
+                    if q == big or sz[q - 1] < 3:      # specks are left to keep and recognize
+                        continue
+                    piece = lab == q
+                    road = w_solid[u] | main | piece
+                    rl, _ = ndimage.label(road, eight)
+                    if rl[main][0] != rl[piece][0]:
+                        continue        # drawn apart by the shared decoder too
+                    # geodesic distance from each end through the shared drawing; the
+                    # shortest ways between them are where the two sum to their least
+                    d = []
+                    for a in (main, piece):
+                        dist = np.full(a.shape, np.inf, np.float32)
+                        dist[a] = 0
+                        front, t = a, 0
+                        while front.any():
+                            t += 1
+                            nxt = ndimage.binary_dilation(front, eight) & road & ~np.isfinite(dist)
+                            dist[nxt] = t
+                            front = nxt
+                        d.append(dist)
+                    tot = d[0] + d[1]
+                    way = (tot <= tot.min() + 1) & ~main & ~piece
+                    want[j] = np.maximum(want[j], ndimage.binary_dilation(way, eight))
+                    w_stats[0] += 1
+            w_stats[1] += len(k)
+            if not want.any():
+                return lg.sum() * 0
+            w = torch.from_numpy(want).to(self.dev)
+            return (F.binary_cross_entropy_with_logits(lg, torch.ones_like(lg), reduction="none")
+                    * w).flatten(1).sum(1).mean()
+
         def keep_loss():
             k = torch.randperm(len(unseen), generator=rng)[:keep_n].to(self.dev)
             pick, near, sure = unseen[k], near_all[k], sure_all[k]
@@ -469,6 +531,9 @@ class Run:
             if rec is not None:
                 p = recognized()
                 msg += f", unseen read right {p.mean().item():.2f} (worst {p.min().item():.2f})"
+            if whole and len(unseen) and w_stats[1]:
+                msg += f", {w_stats[0]} loose pieces in {w_stats[1]} drawings"
+                w_stats[:] = [0, 0]
             print(msg, file=sys.stderr)
 
         report(0)
@@ -485,6 +550,8 @@ class Run:
                 loss = loss + keep * keep_loss()
             if reach and len(unseen) and reach_ok:
                 loss = loss + reach * reach_loss()
+            if whole and len(unseen):
+                loss = loss + whole * whole_loss()
             if hint:
                 loss = loss + rotate * rotate_loss()
             if rec is not None:
@@ -833,7 +900,7 @@ def cmd_finetune(a, run):
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
                           keep_z=z_enc, keep_sure=a.keep_sure,
                           recognize=a.recognize, recognize_threshold=a.recognize_threshold,
-                          reach=a.reach, seed=a.seed,
+                          reach=a.reach, whole=a.whole, seed=a.seed,
                           rotate=a.rotate)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     z_style=torch.from_numpy(np.asarray(z_enc, np.float32)),
@@ -1102,6 +1169,10 @@ def main(argv=None):
                    help="keep the ascenders and descenders of glyphs the specimen lacks at least half as "
                         "long as the shared decoder draws them, leaving their shape free; for use with "
                         "a low --keep (try 1)")
+    s.add_argument("--whole", type=float, default=0.0, metavar="W",
+                   help="keep glyphs the specimen lacks in one piece where the shared decoder draws "
+                        "them so: a Q's tail or a v's foot cannot come loose (an i's dot, : and = are "
+                        "left apart); for use with a low --keep (try 1)")
     s.add_argument("--related", "--rotate", dest="rotate", type=float, default=0.0, metavar="W",
                    help="draw letters the specimen lacks from related ones it shows: q p u 9 from b d n 6 "
                         "turned half round (and back), m from n (and back), r from n, j from i (and back), as far as "
