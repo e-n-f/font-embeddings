@@ -131,6 +131,7 @@ class Run:
     # steps=None: run until the error on the specimen's glyphs improves by less than
     # STOP_TOL (relative) over STOP_WINDOW steps, checked every STOP_EVERY, up to max_steps
     STOP_TOL, STOP_WINDOW, STOP_EVERY = 0.01, 100, 25
+    CONTAIN_FROM = 100   # finetune steps before an unseen O is drawn for the Q to go round
 
     @classmethod
     def converged(cls, hist, i):
@@ -364,11 +365,14 @@ class Run:
                 c_dst = torch.tensor([c[0] for c in cont], device=self.dev)
                 c_src = torch.tensor([c[1] for c in cont], device=self.dev)
                 c_seen = torch.from_numpy(train[[c[1] for c in cont]]).to(self.dev)[:, None, None, None]
-                # an O the specimen lacks: the shared decoder's, at the font's starting z.
-                # Not the finetuned decoder's own as it goes: Q and O share most of the
-                # decoder, so pulling the Q to the O moved the O too, and the two chased
-                # each other into a broken ring (Strand)
-                c_ref = torch.from_numpy(ref_all[[c[1] for c in cont]])[:, None].to(self.dev)
+                # an O the specimen lacks: the finetuned decoder's own, drawn once the fit
+                # has had CONTAIN_FROM steps to take on the specimen's style, and then held
+                # fixed (c_snap).  Not as it goes: Q and O share most of the decoder, so
+                # pulling the Q to the O moved the O too, and the two chased each other
+                # into a broken ring (Strand).  Nor the shared decoder's, at the starting
+                # z: a sans O there, and Karnak's slab Q, pulled between it and the round
+                # O the fit drew, came out pinched.
+                c_snap = [None]
                 c_frac = torch.tensor([c[2] for c in cont], device=self.dev)
                 c_t = torch.tensor([c[3] for c in cont], device=self.dev)
                 hint = hint or [None]       # turns the term on
@@ -390,7 +394,9 @@ class Run:
             # pixel, and above the cut it has none more than a pixel from the O's.  The O
             # is the specimen's, or else the shared decoder's (see c_ref)
             zd = zt.detach()
-            src = torch.where(c_seen, g[c_src][:, None], c_ref)
+            snap = c_snap[0] if c_snap[0] is not None else torch.zeros_like(g[c_src][:, None])
+            src = torch.where(c_seen, g[c_src][:, None], snap)
+            on = (c_seen.flatten() | (c_snap[0] is not None)).float()
             lg = dec(zd.expand(len(c_dst), -1), emb(slots[c_dst]))
             r = max(1, self.res // 64)
             si = (src > 0.5).float()
@@ -404,7 +410,7 @@ class Run:
                                                       torch.ones_like(lg), reduction="none") * si
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") \
                 * (1 - near) * above[:, None, :, None]
-            return ((need + stray).flatten(1).sum(1) * c_t).mean()
+            return ((need + stray).flatten(1).sum(1) * c_t * on).mean()
 
         def recognize_loss():
             k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)
@@ -494,9 +500,12 @@ class Run:
                 gn = torch.nn.utils.clip_grad_norm_(train_params, 3 * gnorm if gnorm else float("inf"))
                 gnorm = 0.9 * gnorm + 0.1 * min(gn.item(), 3 * gnorm) if gnorm else gn.item()
             opt.step()
+            if cont and c_snap[0] is None and i >= self.CONTAIN_FROM:
+                with torch.no_grad():
+                    c_snap[0] = torch.sigmoid(dec(zt.detach().expand(len(c_src), -1), emb(slots[c_src])))
             if steps is None and i % self.STOP_EVERY == 0:
                 hist[i] = err(tr)
-                if self.converged(hist, i):
+                if self.converged(hist, i) and not (cont and c_snap[0] is None):
                     print(f"  finetune {i}: trained glyphs {hist[i]:.1f}/glyph (settled)", file=sys.stderr)
                     break
             if i % 100 == 0 or i == last:

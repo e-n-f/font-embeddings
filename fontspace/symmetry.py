@@ -306,10 +306,9 @@ CONTAINS = (("O", "Q", 0.7), ("C", "G", 0.5))
 def contains(ref, have, want):
     """The letters in `want` that are drawn round another (see CONTAINS): a list of
     (dst index, src index, cut fraction, trust, description).  The source is the
-    specimen's if it shows it, else the shared decoder's at the font's starting z (the
-    finetuned decoder's own, as it went, moved with the Q it was pulling: the two share
-    most of the decoder).  Trusted as far as the shared decoder's own drawings, at the
-    font's starting z, keep to it."""
+    specimen's if it shows it, else the finetuned decoder's own, drawn partway through
+    and then held fixed (see finetune).  Trusted as far as the shared decoder's own
+    drawings, at the font's starting z, keep to it."""
     out = []
     for src, dst, frac in CONTAINS:
         if dst not in want:
@@ -325,5 +324,5 @@ def contains(ref, have, want):
         up[cut:] = False
         near = (up & _dilate(si, 1)).sum() / max(up.sum(), 1)
         t = _trust(min(inside, near))
-        out.append((d, s, frac, t, f"{dst} round {src}" + ("" if src in have else " (shared decoder's)")))
+        out.append((d, s, frac, t, f"{dst} round {src}" + ("" if src in have else " (the fit's own)")))
     return out

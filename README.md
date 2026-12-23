@@ -420,9 +420,11 @@ from related letters it shows:
   inside the G, and their upper parts add nothing to them. The Q must have ink wherever
   the O has, and none away from it above 70% of the O's height (50% of the C's, for the
   G); the tail, spur and bar are free below. The O is the specimen's, or else the
-  shared decoder's drawing at the font's starting z. (Tying the Q to the fine-tuned
-  decoder's own O as it went broke both on the Strand sign: they share most of the
-  decoder, so each moved the other.)
+  fine-tuned decoder's own O, drawn once after 100 steps (when the fit has taken on the
+  specimen's style) and then held fixed. Tying the Q to that O as it went broke both on
+  the Strand sign: they share most of the decoder, so each moved the other. The shared
+  decoder's O at the font's starting z was no better on Karnak: a sans O there, and the
+  Q, caught between it and the round O the fit drew, came out pinched.
 
 A letter that is itself only hinted can lend itself on (an n turned from a u can give
 an m its stems and arch). Each relation is trusted only as far as
