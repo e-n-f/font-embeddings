@@ -425,9 +425,13 @@ from related letters it shows:
   like the n, where it had leaned.
 - **i and j** from each other's dot and stem, leaving out the i's foot and the j's hook.
 - **Q round O, G round C:** in the training fonts the O lies inside the Q and the C
-  inside the G, and their upper parts add nothing to them. The Q must have ink wherever
-  the O has, and none away from it above 70% of the O's height (50% of the C's, for the
-  G); the tail, spur and bar are free below. The O is the specimen's, or else the
+  inside the G, and their upper parts add nothing to them. Above 70% of the O's height
+  (50% of the C's, for the G) the Q is drawn as the O is. Below, it must have ink
+  wherever the O has, and may add some only near where the shared decoder draws its tail
+  (or spur and bar), so the tail can change shape but not swell. Allowing a pixel's
+  leeway everywhere instead let Karnak's Q thicken its bowl on both sides and grow a
+  blob under it. With `--whole` on, an O that is broken open is not taken for the Q
+  until it is closed. The O is the specimen's, or else the
   fine-tuned decoder's own O, drawn once after 100 steps (when the fit has taken on the
   specimen's style) and then held fixed. Tying the Q to that O as it went broke both on
   the Strand sign: they share most of the decoder, so each moved the other. The shared
