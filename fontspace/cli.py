@@ -410,16 +410,7 @@ class Run:
                                                       torch.ones_like(lg), reduction="none") * si
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") \
                 * (1 - near) * above[:, None, :, None]
-            loss = ((need + stray).flatten(1).sum(1) * c_t * on).mean()
-            if c_snap[0] is not None and not c_seen.all():
-                # and the O the specimen lacks stays as it was drawn for the Q: pulling
-                # the Q round it moves the shared decoder, and the O with it (Karnak: an
-                # O broken open at the left, and the Q with it)
-                u = ~c_seen.flatten()
-                lo = dec(zd.expand(int(u.sum()), -1), emb(slots[c_src[u]]))
-                loss = loss + F.binary_cross_entropy_with_logits(
-                    lo, c_snap[0][u], reduction="none").flatten(1).sum(1).mean()
-            return loss
+            return ((need + stray).flatten(1).sum(1) * c_t * on).mean()
 
         def recognize_loss():
             k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)
@@ -842,7 +833,7 @@ def cmd_finetune(a, run):
     z, dec = run.finetune(z, glyphs, mask, holdout, a.steps, a.lr, a.scope, a.anchor, a.keep,
                           keep_z=z_enc, keep_sure=a.keep_sure,
                           recognize=a.recognize, recognize_threshold=a.recognize_threshold,
-                          reach=a.reach,
+                          reach=a.reach, seed=a.seed,
                           rotate=a.rotate)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     z_style=torch.from_numpy(np.asarray(z_enc, np.float32)),
@@ -1104,6 +1095,9 @@ def main(argv=None):
                    help="keep glyphs the specimen lacks legible as themselves, judged by RUN/recognizer.pt "
                         "(python -m fontspace.recognize); with a lower --keep (e.g. 0.2) lets the "
                         "specimen's style spread further.  Try 1 (default 0: off)")
+    s.add_argument("--seed", type=int, default=0,
+                   help="seed for the glyphs the guards sample each step; a fit whose unseen "
+                        "letters are loosely held (--keep 0) can come out differently with another")
     s.add_argument("--reach", type=float, default=0.0, metavar="W",
                    help="keep the ascenders and descenders of glyphs the specimen lacks at least half as "
                         "long as the shared decoder draws them, leaving their shape free; for use with "
