@@ -367,6 +367,13 @@ class Run:
                 w_holes.append([bl == b for b in range(1, nb + 1)
                                 if b not in edge and (bl == b).sum() >= max(3, self.res ** 2 // 500)])
             w_stats = [0, 0]        # pieces joined or counters closed, glyph drawings checked
+            w_pos = {g: k for k, g in enumerate(unseen.tolist())}
+
+            def closed(ink, k):
+                """Whether a drawing keeps closed every counter that unseen[k]'s shared drawing does."""
+                bl, _ = ndimage.label(~ink, ndimage.generate_binary_structure(2, 1))
+                outer = np.unique(np.concatenate([bl[0], bl[-1], bl[:, 0], bl[:, -1]]))
+                return not any(np.isin(bl[h & ~ink], outer[outer > 0]).any() for h in w_holes[k])
 
         hint, cont = [], []
         if rotate and len(unseen):
@@ -516,17 +523,20 @@ class Run:
                     w_stats[0] += 1
                 # a counter the shared drawing closes that this one lets out to the edge:
                 # ink where the shortest way out crosses the shared drawing's stroke
+                if not w_holes[u]:
+                    continue
                 bg = ~ink[j]
-                edge = np.zeros_like(bg)
-                edge[[0, -1]] = edge[:, [0, -1]] = True
-                edge &= bg
+                bl, _ = ndimage.label(bg, four)
+                outer = np.unique(np.concatenate([bl[0], bl[-1], bl[:, 0], bl[:, -1]]))
+                out = None
                 for h in w_holes[u]:
                     inside = h & bg
-                    if not inside.any():
-                        continue
-                    out = geodesic(edge, bg, four)
-                    if not np.isfinite(out[inside]).any():
+                    if not np.isin(bl[inside], outer[outer > 0]).any():
                         continue        # still closed
+                    if out is None:
+                        edge = np.zeros_like(bg)
+                        edge[[0, -1]] = edge[:, [0, -1]] = True
+                        out = geodesic(edge & bg, bg, four)
                     tot = geodesic(inside, bg, four) + out
                     gap = (tot <= tot.min() + 1) & w_solid[u]
                     want[j] = np.maximum(want[j], ndimage.binary_dilation(gap, eight))
@@ -599,7 +609,17 @@ class Run:
             opt.step()
             if cont and c_snap[0] is None and i >= self.CONTAIN_FROM:
                 with torch.no_grad():
-                    c_snap[0] = torch.sigmoid(dec(zt.detach().expand(len(c_src), -1), emb(slots[c_src])))
+                    snap = torch.sigmoid(dec(zt.detach().expand(len(c_src), -1), emb(slots[c_src])))
+                # with whole on, not while an O the specimen lacks is still broken open
+                # (its counter is mended later, but the Q would keep the break); for at
+                # most another CONTAIN_FROM steps
+                if not (whole and len(unseen)) or i >= 2 * self.CONTAIN_FROM or all(
+                        closed(snap[j, 0].cpu().numpy() > 0.5, w_pos[s])
+                        for j, s in enumerate(c_src.tolist()) if s in w_pos):
+                    c_snap[0] = snap
+                    if not c_seen.all():
+                        print(f"  finetune {i}: the fit's own O (C) drawn for the Q (G) to go round",
+                              file=sys.stderr)
             if steps is None and i % self.STOP_EVERY == 0:
                 hist[i] = err(tr)
                 if self.converged(hist, i) and not (cont and c_snap[0] is None):
