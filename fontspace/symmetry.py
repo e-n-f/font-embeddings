@@ -22,8 +22,8 @@ Two more relations are built rather than turned: an m from an n (its stems and a
 the counters narrowed to the width of the shared decoder's own m; only where the n's
 right side is a plain stem)
 and an n from an m, an r from an n (the n's first stem and the start of its arch, as
-wide as the shared decoder's own r, the r's terminal left free), and an i or a j from
-the other's dot and stem,
+wide as the shared decoder's own r, the r's terminal left free), an i or a j from
+the other's dot and stem, and the top of a J from an I's top and stem,
 moved onto the shared decoder's stem (not the i's foot or the j's hook).  They are
 trusted as the turned ones are, and a letter that is itself only hinted (an n turned
 from a u) can lend itself on, at the product of the two trusts.
@@ -263,7 +263,7 @@ def built(ref, glyphs, have, want, top, base, tol, made=None):
     r = ref.shape[-1]
     cut = base - 2 * tol            # above an i's foot serif and a j's turn
     out = []
-    for src, dst in (("n", "m"), ("m", "n"), ("n", "r"), ("i", "j"), ("j", "i")):
+    for src, dst in (("n", "m"), ("m", "n"), ("n", "r"), ("i", "j"), ("j", "i"), ("I", "J")):
         if (src not in have and src not in made) or dst not in want:
             continue
         i, j = CHAR_INDEX[src], CHAR_INDEX[dst]
@@ -273,6 +273,14 @@ def built(ref, glyphs, have, want, top, base, tol, made=None):
             make = lambda g, ink: _shoulder(g, ink, rd, top, base)
         elif src in "mn":
             make = lambda g, ink: _arches(g, ink, rd, top, base, dst == "m")
+        elif dst == "J":
+            # the I's top serif and stem, down to just over half the cap height (the
+            # J's hook, or its descent, is its own), on the shared decoder's J stem
+            ys = np.flatnonzero(rs.any(1))
+            if not len(ys):
+                continue
+            ct = ys[0]
+            make = lambda g, ink: _dotted(g, ink, rd, ct, base, ct + int(0.55 * (base - ct)))
         else:
             make = lambda g, ink: _dotted(g, ink, rd, top, base, cut)
         made_shared = make(rs.astype(np.float32), rs)
