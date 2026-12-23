@@ -410,7 +410,16 @@ class Run:
                                                       torch.ones_like(lg), reduction="none") * si
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") \
                 * (1 - near) * above[:, None, :, None]
-            return ((need + stray).flatten(1).sum(1) * c_t * on).mean()
+            loss = ((need + stray).flatten(1).sum(1) * c_t * on).mean()
+            if c_snap[0] is not None and not c_seen.all():
+                # and the O the specimen lacks stays as it was drawn for the Q: pulling
+                # the Q round it moves the shared decoder, and the O with it (Karnak: an
+                # O broken open at the left, and the Q with it)
+                u = ~c_seen.flatten()
+                lo = dec(zd.expand(int(u.sum()), -1), emb(slots[c_src[u]]))
+                loss = loss + F.binary_cross_entropy_with_logits(
+                    lo, c_snap[0][u], reduction="none").flatten(1).sum(1).mean()
+            return loss
 
         def recognize_loss():
             k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)
