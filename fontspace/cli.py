@@ -413,6 +413,15 @@ class Run:
                 c_snap = [None]
                 c_frac = torch.tensor([c[2] for c in cont], device=self.dev)
                 c_t = torch.tensor([c[3] for c in cont], device=self.dev)
+                # below the cut, where the Q's tail goes: near where the shared decoder
+                # draws its Q, even faintly, but not its O; the tail can change shape
+                # there but not swell into a blob under the bowl (Karnak)
+                from scipy import ndimage
+                sd = ref_all[[c[0] for c in cont]] > 0.25
+                so = ref_all[[c[1] for c in cont]] > 0.5
+                tail = sd & ~np.stack([ndimage.maximum_filter(m, 2 * tol - 1) for m in so])
+                c_tail = torch.from_numpy(np.stack([ndimage.maximum_filter(m, 2 * tol - 1) for m in tail])
+                                          .astype(np.float32))[:, None].to(self.dev)
                 hint = hint or [None]       # turns the term on
 
         def rotate_loss():
@@ -428,9 +437,11 @@ class Run:
             return loss
 
         def contain_loss():
-            # a Q drawn round the font's O: wherever the O has ink the Q has some within a
-            # pixel, and above the cut it has none more than a pixel from the O's.  The O
-            # is the specimen's, or else the shared decoder's (see c_ref)
+            # a Q drawn round the font's O: above the cut it is drawn as the O is; below
+            # it, wherever the O has ink the Q has some within a pixel, and none away
+            # from both the O's and the shared decoder's Q tail (c_tail).  Within a
+            # pixel let the bowl thicken on both sides, and the fit made the Q heavier
+            # than its O (Karnak).  The O is the specimen's, or else the fit's own
             zd = zt.detach()
             snap = c_snap[0] if c_snap[0] is not None else torch.zeros_like(g[c_src][:, None])
             src = torch.where(c_seen, g[c_src][:, None], snap)
@@ -446,9 +457,11 @@ class Run:
             above = (rows[None] < top[:, None] + c_frac[:, None] * (bot - top)[:, None]).float()
             need = F.binary_cross_entropy_with_logits(F.max_pool2d(lg, 2 * r + 1, 1, r),
                                                       torch.ones_like(lg), reduction="none") * si
+            ab = above[:, None, :, None]
+            same = F.binary_cross_entropy_with_logits(lg, src.clamp(0, 1), reduction="none") * ab
             stray = F.binary_cross_entropy_with_logits(lg, torch.zeros_like(lg), reduction="none") \
-                * (1 - near) * above[:, None, :, None]
-            return ((need + stray).flatten(1).sum(1) * c_t * on).mean()
+                * (1 - near) * (1 - ab) * (1 - c_tail)
+            return ((same + (need + stray) * (1 - ab)).flatten(1).sum(1) * c_t * on).mean()
 
         def recognize_loss():
             k = torch.randperm(len(unseen), generator=rng)[:recognize_n].to(self.dev)
