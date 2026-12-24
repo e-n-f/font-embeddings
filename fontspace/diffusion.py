@@ -10,6 +10,10 @@ The blurry VAE glyph gives the layout; z and the character give the style, so
 the network's job is to add the detail the VAE averaged out.  Classifier-free
 guidance on z (--guidance > 1) exaggerates what is specific to the font.
 
+With refs=True the network also gets hints from the specimen's own letters (reference.py),
+for the details z has no room for.  Fonts without a specimen (library fonts, mixes, edits)
+are drawn as before: training leaves the hints out now and then.
+
 Flow matching: x_t = (1 - t) x_0 + t noise, the network predicts v = noise - x_0,
 sampling integrates from t = 1 to 0 with Heun steps.
 """
@@ -22,6 +26,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .forms import FORM_SLOTS, N_SLOTS
+from .reference import RefMatcher
 
 
 def gn(c):
@@ -71,15 +76,21 @@ class Attention(nn.Module):
 
 
 class GlyphUNet(nn.Module):
-    def __init__(self, res=64, zdim=128, base=64, mults=(1, 2, 4, 4), gdim=64, cond=256):
+    def __init__(self, res=64, zdim=128, base=64, mults=(1, 2, 4, 4), gdim=64, cond=256, refs=False):
         super().__init__()
-        self.cfg = dict(res=res, zdim=zdim, base=base, mults=tuple(mults), gdim=gdim, cond=cond)
+        self.cfg = dict(res=res, zdim=zdim, base=base, mults=tuple(mults), gdim=gdim, cond=cond, refs=refs)
         self.glyph_emb = nn.Embedding(N_SLOTS, gdim)   # one per glyph form, as in the VAE
         self.null_z = nn.Parameter(torch.zeros(zdim))
         self.t_mlp = nn.Sequential(nn.Linear(128, cond), nn.SiLU(), nn.Linear(cond, cond))
         self.c_mlp = nn.Sequential(nn.Linear(zdim + gdim, cond), nn.SiLU(), nn.Linear(cond, cond))
         chs = [base * m for m in mults]
         self.inp = nn.Conv2d(2, chs[0], 3, 1, 1)   # noisy glyph + VAE's blurry glyph
+        if refs:
+            self.matcher = RefMatcher()
+            # starts at zero: a renderer trained without references goes on from where it was
+            self.hint_in = nn.Conv2d(RefMatcher.HINT, chs[0], 3, 1, 1)
+            nn.init.zeros_(self.hint_in.weight)
+            nn.init.zeros_(self.hint_in.bias)
         self.down, self.pool = nn.ModuleList(), nn.ModuleList()
         c = chs[0]
         skips = []
@@ -96,13 +107,17 @@ class GlyphUNet(nn.Module):
             self.unpool.append(nn.Upsample(scale_factor=2, mode="nearest") if i > 0 else nn.Identity())
         self.out = nn.Sequential(gn(c), nn.SiLU(), nn.Conv2d(c, 1, 3, 1, 1))
 
-    def forward(self, x, t, z, gids, coarse, drop_z=None):
-        """x, coarse: [B,1,r,r] in [-1,1]; t [B]; z [B,zdim]; drop_z bool [B] -> unconditional on z."""
+    def forward(self, x, t, z, gids, coarse, drop_z=None, hint=None, drop_hint=None):
+        """x, coarse: [B,1,r,r] in [-1,1]; t [B]; z [B,zdim]; drop_z bool [B] -> unconditional on z.
+        hint: the matcher's [B, HINT, r, r], or None; drop_hint bool [B] -> as if there were none."""
         if drop_z is not None:
             z = torch.where(drop_z[:, None], self.null_z.expand_as(z), z)
         c = self.t_mlp(timestep_embedding(t, 128)) + self.c_mlp(torch.cat([z, self.glyph_emb(gids)], 1))
         c = F.silu(c)
         h = self.inp(torch.cat([x, coarse], 1))
+        if hint is not None:
+            e = self.hint_in(hint)
+            h = h + (e if drop_hint is None else e * (~drop_hint)[:, None, None, None])
         hs = []
         for (b1, b2), pool in zip(self.down, self.pool):
             h = b2(b1(h, c), c)
@@ -130,6 +145,16 @@ def upgrade_state(sd):
     return {**sd, "glyph_emb.weight": torch.stack(rows)}
 
 
+def load_state(net, sd):
+    """Load a renderer's weights; one trained without references may go into a net that has
+    them, which then draws as it did until trained further.  Returns whether anything was new."""
+    missing, extra = net.load_state_dict(upgrade_state(sd), strict=False)
+    new = [k for k in missing if not k.startswith(("matcher.", "hint_in."))]
+    if new or extra:
+        raise RuntimeError(f"not this renderer's weights: missing {new}, unexpected {extra}")
+    return bool(missing)
+
+
 def vae_coarse(vae, z, gids, res):
     """The VAE decoder's glyph, at `res`, scaled to [-1, 1]."""
     logits = vae.decode(z, gids)
@@ -139,7 +164,7 @@ def vae_coarse(vae, z, gids, res):
 
 
 @torch.no_grad()
-def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1.0):
+def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1.0, hint=None):
     """Heun integration of the flow from noise (t=1) to glyphs (t=0).  Returns ink in [0,1].
 
     start < 1 begins part-way, from the VAE's glyph noised to that level (as in
@@ -148,6 +173,7 @@ def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1
     trained beside the shared decoder, whose glyphs are blurry where fonts differ,
     so it learns to take detail from z rather than from them; a finetuned decoder's
     serifs, which z alone does not imply, are then redrawn away."""
+    # hint: from the specimen's letters (reference.py); guidance exaggerates it along with z
     B, r = len(gids), coarse.shape[-1]
     x = torch.randn(B, 1, r, r, device=coarse.device, generator=generator)
     if start < 1.0:
@@ -159,11 +185,12 @@ def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1
     def vel(x, t):
         tt = t.expand(B)
         if guidance == 1.0:
-            return net(x, tt, z, gids, coarse)
+            return net(x, tt, z, gids, coarse, hint=hint)
+        drop = torch.cat([torch.zeros(B, dtype=torch.bool, device=x.device),
+                          torch.ones(B, dtype=torch.bool, device=x.device)])
         both = net(torch.cat([x, x]), torch.cat([tt, tt]), torch.cat([z, z]), torch.cat([gids, gids]),
                    torch.cat([coarse, coarse]),
-                   drop_z=torch.cat([torch.zeros(B, dtype=torch.bool, device=x.device),
-                                     torch.ones(B, dtype=torch.bool, device=x.device)]))
+                   drop_z=drop, hint=None if hint is None else torch.cat([hint, hint]), drop_hint=drop)
         vc, vu = both.chunk(2)
         return vu + guidance * (vc - vu)
 

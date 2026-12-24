@@ -74,17 +74,18 @@ class Run:
         from .knobs import load as load_knobs
         self.knobs = load_knobs(path)
         self.diff = None
+        self.specimen = None      # (glyphs, mask) the font comes from, for a renderer with references
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
     def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0, start=None):
-        from .diffusion import GlyphUNet, upgrade_state
+        from .diffusion import GlyphUNet, load_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
         if not os.path.exists(ck):
             sys.exit(f"no diffusion model at {ck}; train one with python -m fontspace.train_diffusion")
         st = torch.load(ck, map_location=self.dev)
         net = GlyphUNet(**st["cfg"]).to(self.dev).eval()
-        net.load_state_dict(upgrade_state(st["ema"]))
+        load_state(net, st["ema"])
         self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed, start=start)
 
     def choose_forms(self, z):
@@ -683,12 +684,38 @@ class Run:
             z = torch.from_numpy(np.asarray(self.style_z, np.float32)).to(self.dev).expand(len(gids), -1)
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         x = sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
-                   start=self.diffusion_start())[:, None]
+                   start=self.diffusion_start(), hint=self.specimen_hint(gids, res))[:, None]
         if cell != res:
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
         if sharpen != 1.0:   # steepen the edge profile around 50% ink
             x = torch.sigmoid((x - 0.5) * 8 * sharpen)
         return x[:, 0].cpu().numpy()
+
+    def specimen_hint(self, gids, res):
+        """What the specimen's own letters say about the glyphs to draw (reference.py), or
+        None if the renderer takes no references or the font has no specimen (a library
+        font, a mix, an edit).  Both sides of the comparison are the shared decoder's
+        drawings at the encoder's z, as in training: a fine-tuned decoder already draws
+        the shown letters as they are, and would show nothing peculiar about them."""
+        net = self.diff["net"]
+        if not net.cfg.get("refs") or self.specimen is None or not self.specimen[1].any():
+            return None
+        from .diffusion import vae_coarse
+        from .train_diffusion import ref_inputs
+        glyphs, mask = self.specimen
+        at = lambda r: torch.from_numpy(resize_glyphs(glyphs, r)).float().to(self.dev)[None]
+        ref = torch.from_numpy(np.flatnonzero(mask))[None].to(self.dev)
+        fitted = {k: v.detach().clone() for k, v in self.model.dec.state_dict().items()}
+        self.model.dec.load_state_dict(self.base_dec)
+        try:
+            mu, _ = self.model.encode(at(self.res), torch.from_numpy(mask)[None].to(self.dev))
+            none = torch.full((1, len(VARIANT_CHARS)), -1, device=self.dev)      # forms: whichever is closest
+            shown = ref_inputs(self.model, mu, at(res), ref, none, res)
+            coarse = (vae_coarse(self.model, mu.expand(len(gids), -1), gids, res)[:, 0] + 1) / 2
+            # a few letters at a time: each is compared with every shown one
+            return torch.cat([net.matcher(c[None], *shown)[0] for c in coarse.split(16)])
+        finally:
+            self.model.dec.load_state_dict(fitted)
 
     def diffusion_start(self):
         """--diffusion-from, or by default 0.4 for a finetuned decoder (its glyphs are the
@@ -710,6 +737,38 @@ class Run:
         if len(hits) > 1:
             print(f"{name!r} matches {len(hits)} styles, using {labels[hits[0]]!r}", file=sys.stderr)
         return self.library["z"][hits[0]]
+
+
+def resize_glyphs(glyphs, res):
+    """[N, r, r] ink -> [N, res, res], as slice_specimen scales cells down."""
+    if glyphs.shape[-1] == res:
+        return np.asarray(glyphs, np.float32)
+    return np.stack([np.asarray(Image.fromarray((np.clip(g, 0, 1) * 255).astype(np.uint8)).resize(
+        (res, res), Image.BOX if g.shape[-1] > res else Image.BICUBIC), np.float32) / 255 for g in glyphs])
+
+
+def shown_info(path, mask):
+    """What encode and finetune save of a specimen, so that decode can show the letters
+    themselves to a renderer with references: the characters used, and their glyphs."""
+    glyphs, _ = slice_specimen(Image.open(path), SPECIMEN_CELL)
+    chars = np.flatnonzero(mask)
+    return chars, (glyphs[chars] * 255).round().astype(np.uint8)
+
+
+def specimen_of(spec):
+    """(glyphs, mask) of the specimen an embedding, fine-tuned font or image comes from, or None."""
+    if spec.startswith("lib:"):
+        return None
+    if not spec.endswith((".npz", ".pt")):
+        return slice_specimen(Image.open(spec), SPECIMEN_CELL)
+    f = np.load(spec) if spec.endswith(".npz") else torch.load(spec, map_location="cpu")
+    if "shown_glyphs" not in f:
+        return None
+    chars, cells = np.asarray(f["shown_chars"]), np.asarray(f["shown_glyphs"])
+    glyphs = np.zeros((N_GLYPHS,) + cells.shape[1:], np.float32)
+    mask = np.zeros(N_GLYPHS, bool)
+    glyphs[chars], mask[chars] = cells / 255.0, True
+    return glyphs, mask
 
 
 def load_embedding(run, spec, chars=None, refine=0, adjust=None):
@@ -932,8 +991,14 @@ def cmd_encode(a, run):
     forms = np.full(len(VARIANT_CHARS), -1, np.int8)
     for k, v in run.form_override.items():
         forms[k] = v
+    info = {}
+    if not a.specimen.startswith("lib:") and not a.specimen.endswith((".npz", ".pt")):
+        mask = slice_specimen(Image.open(a.specimen), run.res)[1]
+        if a.chars:
+            mask &= np.isin(np.arange(N_GLYPHS), [CHAR_INDEX[c] for c in a.chars if c in CHAR_INDEX])
+        info["shown_chars"], info["shown_glyphs"] = shown_info(a.specimen, mask)
     np.savez(a.out, z=np.asarray(z, np.float32), forms=forms, source=a.specimen,
-             chars=a.chars or "all", refine="auto" if a.refine is None else str(a.refine))
+             chars=a.chars or "all", refine="auto" if a.refine is None else str(a.refine), **info)
     print(f"wrote {a.out}", file=sys.stderr)
 
 
@@ -967,7 +1032,9 @@ def cmd_finetune(a, run):
                           rotate=a.rotate)
     torch.save(dict(z=torch.from_numpy(np.asarray(z, np.float32)), decoder=dec, forms=torch.from_numpy(forms),
                     z_style=torch.from_numpy(np.asarray(z_enc, np.float32)),
-                    source=a.specimen, holdout=a.holdout or ""), a.out)
+                    source=a.specimen, holdout=a.holdout or "",
+                    **dict(zip(("shown_chars", "shown_glyphs"),
+                               map(torch.from_numpy, shown_info(a.specimen, mask & ~holdout))))), a.out)
     print(f"wrote {a.out}", file=sys.stderr)
 
 
@@ -999,6 +1066,11 @@ def cmd_decode(a, run):
     pick, probs = run.choose_forms(z)
     if run.forms_trained.any():
         print(f"forms: {describe(pick, probs)}  (model's probability of each form drawn)", file=sys.stderr)
+    if run.diff and run.diff["net"].cfg.get("refs"):
+        run.specimen = specimen_of(a.embedding)
+        if run.specimen is None:
+            print("note: no specimen saved with this font (library fonts, mixes, edits, and files from "
+                  "before references have none), so it is drawn from its z alone", file=sys.stderr)
     glyphs = run.decode(z, a.cell, a.sharpen, forms=pick)
     if a.waist:
         glyphs = bend_waist(a, glyphs)

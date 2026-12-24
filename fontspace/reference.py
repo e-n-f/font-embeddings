@@ -1,0 +1,149 @@
+"""Let the diffusion renderer look at the specimen's own letters.
+
+z is one vector for the whole font: weight, width and x-height fit in it, the curl on a u
+does not.  RefMatcher adds what z loses.  For each letter the specimen shows there are two
+drawings, the shared decoder's (what a font with this z would ordinarily have) and the
+specimen's own.  Their difference is what is peculiar to this font.  For a letter to be
+drawn there is only the decoder's drawing.  The matcher compares it, place by place, with
+the decoder's drawings of the shown letters, and where a place looks alike it brings over
+that place's difference.
+
+  * Places are matched wherever they sit in the cell, so an m can take from an n although
+    its legs stand elsewhere (the decoder's coarse layout grid links only letters of like
+    width).
+  * Every shown letter is offered as it is and turned through 180 degrees, so a u can lend
+    to an n.  Nothing says which letters go together.
+  * It is not told which letters they are, only what they look like.
+
+Its output is extra input for the U-Net: the matched differences, and its own first guess
+at the letter, which has a loss of its own so that the matching is learned directly.
+"""
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def _conv(i, o, stride=1, dil=1):
+    return nn.Sequential(nn.Conv2d(i, o, 3, stride, dil, dilation=dil), nn.GroupNorm(8, o), nn.SiLU())
+
+
+class RefMatcher(nn.Module):
+    HINT = 4 + 1        # channels handed to the U-Net: gain, loss, before, after; first guess
+    PATCH = 8           # size of the pieces brought over, laid every 4 pixels so they overlap
+
+    def __init__(self, width=48, key=32, feat=16):
+        super().__init__()
+        self.cfg = dict(width=width, key=key, feat=feat)
+        d = width
+        self.f0 = _conv(1, 24)
+        # features at half resolution that see about 30 px around: enough to tell the last leg
+        # of an m from the middle one
+        self.f1 = nn.Sequential(_conv(24, d, 2), _conv(d, d), _conv(d, d, dil=2), _conv(d, d, dil=4), _conv(d, d))
+        self.kq = nn.Linear(d, key)
+        self.sharp = nn.Parameter(torch.tensor(3.2))
+        self.none = nn.Parameter(torch.randn(key))      # what a place that matches nothing looks for
+        self.turned = nn.Parameter(torch.zeros(1))      # how much less a turned match counts
+        self.val = nn.Sequential(_conv(3, 24), nn.Conv2d(24, 24, 3, 2, 1), nn.SiLU(), nn.Conv2d(24, feat, 3, 1, 1))
+        self.dec = nn.Sequential(_conv(24 + 4 + feat, 48), _conv(48, 48), _conv(48, 32))
+        self.out = nn.Conv2d(32, 1, 3, 1, 1)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def _embed(self, x):
+        return F.normalize(self.kq(x.flatten(2).transpose(1, 2)), dim=-1)
+
+    def forward(self, target, before, after, shown, pairs=None):
+        """target [B, T, r, r]: the decoder's drawings of the letters to draw, ink in 0..1.
+        before, after [B, K, r, r]: its drawings of the shown letters, and their real glyphs.
+        shown [B, K] bool: which of those are there (fonts show different numbers).
+        -> (hint [B*T, HINT, r, r], logits of the first guess [B*T, 1, r, r]).
+        pairs: in training, places known to correspond (matching_pairs): also returns how
+        surprised the matching was by them."""
+        B, T, r, _ = target.shape
+        K = before.shape[1]
+        before = torch.cat([before, before.flip(2, 3)], 1).flatten(0, 1)[:, None]
+        after = torch.cat([after, after.flip(2, 3)], 1).flatten(0, 1)[:, None]
+        t = target.flatten(0, 1)[:, None]
+        h0 = self.f0(t)
+        q = self._embed(self.f1(h0)[:, :, ::2, ::2]).view(B, -1, self.kq.out_features)
+        k = self._embed(self.f1(self.f0(before))).view(B, -1, self.kq.out_features)
+        diff = after - before
+        v = self.val(torch.cat([before, after, diff], 1)).flatten(2).transpose(1, 2)
+        pieces = F.unfold(torch.cat([diff.clamp(min=0), (-diff).clamp(min=0), before, after], 1),
+                          self.PATCH, padding=self.PATCH // 2 - 1, stride=2).transpose(1, 2)
+        v = torch.cat([v, pieces], 2)
+        nv = v.shape[-1]
+        v = v.reshape(B, -1, nv)
+        n = (r // 2) ** 2
+        # only places with ink near them, before or after, are worth matching; blank paper
+        # is one more thing to match, or an empty corner would have to pick some letter's
+        near = F.max_pool2d(torch.maximum(before, after), 6, 2, 2).flatten(1) > 0.1       # [B*2K, n]
+        ok = near.view(B, 2 * K, n) & torch.cat([shown, shown], 1)[:, :, None]
+        ok = ok.view(B, -1)
+        # keep the most any font needs, rounded up so tensor shapes repeat (see FontVAE.encode)
+        m = min(ok.shape[1], max(512, -(-int(ok.sum(1).max()) // 512) * 512))
+        val, idx = ok.float().topk(m, dim=1)
+        k = k.gather(1, idx[:, :, None].expand(-1, -1, k.shape[-1]))
+        v = v.gather(1, idx[:, :, None].expand(-1, -1, nv))
+        a = q @ k.transpose(1, 2) * self.sharp.exp()
+        a = a + (idx >= K * n).float()[:, None] * self.turned
+        a = a.masked_fill(val[:, None] < 0.5, float("-inf"))
+        blank = (q @ F.normalize(self.none, dim=0))[:, :, None] * self.sharp.exp()
+        a = torch.cat([a, blank], 2).softmax(-1)[:, :, :-1]
+        miss = None
+        if pairs is not None:       # a place may correspond to several; any of them will do
+            b, qi, ki, group, n_groups = pairs
+            where = torch.full((B, 2 * K * n), -1, device=a.device).scatter_(
+                1, idx, torch.where(val > 0.5, torch.arange(m, device=a.device), -1).expand(B, -1))
+            pos = where[b, ki]
+            p = a[b, qi, pos.clamp(min=0)] * (pos >= 0)
+            total = torch.zeros(n_groups, device=a.device).index_add(0, group, p.float())
+            known = torch.zeros(n_groups, device=a.device).index_add(0, group, (pos >= 0).float()) > 0
+            miss = -(total.clamp(min=1e-5).log() * known).sum() / known.sum().clamp(min=1)
+        got = (a @ v).view(B * T, -1, nv).transpose(1, 2)
+        f = self.cfg["feat"]
+        s = r // 4
+        feat = F.interpolate(got[:, :f].reshape(B * T, f, s, s), size=(r, r), mode="bilinear", align_corners=False)
+        fold = dict(output_size=(r, r), kernel_size=self.PATCH, padding=self.PATCH // 2 - 1, stride=4)     # as in unfold
+        cover = F.fold(torch.ones(1, self.PATCH ** 2, s * s, device=t.device), **fold)
+        moved = F.fold(got[:, f:], **fold) / cover
+        logits = torch.logit(t.clamp(0.02, 0.98)) + self.out(self.dec(torch.cat([h0, moved, feat], 1)))
+        guess = torch.sigmoid(logits)
+        hint = torch.cat([moved, guess * 2 - 1], 1)
+        return (hint, logits) if pairs is None else (hint, logits, miss)
+
+
+def matching_pairs(places, targets, refs, r):
+    """Which places of the shown letters correspond to which of the letters to draw, from where
+    a quirk was put.  places [B, P, 4] (character, y, x, turned; -1 padded), targets [B, T] and
+    refs [B, K] characters.  -> index tensors (font, query cell, key cell, group), groups: each
+    group is one place to draw with all the places that would do for it."""
+    B, T = targets.shape
+    K, qn, kn = refs.shape[1], r // 4, r // 2
+    out, groups = [], 0
+    for b in range(B):
+        pl = [p for p in places[b].tolist() if p[0] >= 0]
+        src = [(k, p) for p in pl for k in (refs[b] == p[0]).nonzero()[0]]
+        if not src:
+            continue
+        for p in pl:
+            for t in (targets[b] == p[0]).nonzero()[0]:
+                cy, cx = round((p[1] - 0.5) / 4), round((p[2] - 0.5) / 4)
+                for gy in range(cy - 1, cy + 2):
+                    for gx in range(cx - 1, cx + 2):
+                        if not (0 <= gy < qn and 0 <= gx < qn):
+                            continue
+                        keys = []
+                        for k, s in src:
+                            turned = s[3] != p[3]
+                            sy, sx = (r - 1 - s[1], r - 1 - s[2]) if turned else s[1:3]
+                            ky = round((sy + 4 * gy + 0.5 - p[1] - 0.5) / 2)
+                            kx = round((sx + 4 * gx + 0.5 - p[2] - 0.5) / 2)
+                            keys += [((k + K * turned) * kn * kn + y * kn + x) for y in range(ky - 1, ky + 2)
+                                     for x in range(kx - 1, kx + 2) if 0 <= y < kn and 0 <= x < kn]
+                        out += [(b, t * qn * qn + gy * qn + gx, k, groups) for k in set(keys)]
+                        groups += bool(keys)
+    a = torch.tensor(out, dtype=torch.long).reshape(-1, 4)
+    return a[:, 0], a[:, 1], a[:, 2], a[:, 3], groups
