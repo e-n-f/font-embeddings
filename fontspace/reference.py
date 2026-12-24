@@ -14,6 +14,10 @@ that place's difference.
   * Every shown letter is offered as it is and turned through 180 degrees, so a u can lend
     to an n.  Nothing says which letters go together.
   * It is not told which letters they are, only what they look like.
+  * How alike two places are is measured as well as learned: the correlation of the
+    surroundings, out to 8, 14 and 20 pixels.  Close up, an n's last foot looks like any
+    other foot; with 20 pixels around it, it looks most like the top left of a turned u.
+    Learned features alone settled on any foot and averaged many.
 
 Its output is extra input for the U-Net: the matched differences, and its own first guess
 at the letter, which has a loss of its own so that the matching is learned directly.
@@ -29,8 +33,19 @@ def _conv(i, o, stride=1, dil=1):
     return nn.Sequential(nn.Conv2d(i, o, 3, stride, dil, dilation=dil), nn.GroupNorm(8, o), nn.SiLU())
 
 
+def surroundings(x, reach):
+    """[N, 1, r, r] ink -> [N, (r/2)^2, d]: what lies within `reach` pixels of every second
+    pixel, normalised so that a dot product is a correlation."""
+    small = F.avg_pool2d(F.pad(x, (1, 1, 1, 1)), 4, 2)
+    k = 2 * (reach // 2) + 1
+    u = F.unfold(small, k, padding=k // 2).transpose(1, 2)
+    u = u - u.mean(-1, keepdim=True)
+    return u / u.norm(dim=-1, keepdim=True).clamp(min=1.0)      # nearly blank ones stay short
+
+
 class RefMatcher(nn.Module):
     HINT = 4 + 1        # channels handed to the U-Net: gain, loss, before, after; first guess
+    REACH = (8, 14, 20)
     PATCH = 8           # size of the pieces brought over, laid every 4 pixels so they overlap
 
     def __init__(self, width=48, key=32, feat=16):
@@ -42,8 +57,10 @@ class RefMatcher(nn.Module):
         # of an m from the middle one
         self.f1 = nn.Sequential(_conv(24, d, 2), _conv(d, d), _conv(d, d, dil=2), _conv(d, d, dil=4), _conv(d, d))
         self.kq = nn.Linear(d, key)
-        self.sharp = nn.Parameter(torch.tensor(3.2))
+        self.sharp = nn.Parameter(torch.tensor(1.5))
         self.none = nn.Parameter(torch.randn(key))      # what a place that matches nothing looks for
+        self.like = nn.Parameter(torch.tensor([0.0, 8.0, 26.0]))    # how much each reach counts
+        self.enough = nn.Parameter(torch.tensor(0.7))   # correlation below which nothing matches
         self.turned = nn.Parameter(torch.zeros(1))      # how much less a turned match counts
         self.val = nn.Sequential(_conv(3, 24), nn.Conv2d(24, 24, 3, 2, 1), nn.SiLU(), nn.Conv2d(24, feat, 3, 1, 1))
         self.dec = nn.Sequential(_conv(24 + 4 + feat, 48), _conv(48, 48), _conv(48, 32))
@@ -88,9 +105,18 @@ class RefMatcher(nn.Module):
         k = k.gather(1, idx[:, :, None].expand(-1, -1, k.shape[-1]))
         v = v.gather(1, idx[:, :, None].expand(-1, -1, nv))
         a = q @ k.transpose(1, 2) * self.sharp.exp()
+        with torch.no_grad():
+            alike = []
+            for reach in self.REACH:
+                dq = surroundings(t, reach).view(B * T, r // 2, r // 2, -1)[:, ::2, ::2].reshape(B, a.shape[1], -1)
+                dk = surroundings(before, reach).reshape(B, 2 * K * n, -1)
+                dk = dk.gather(1, idx[:, :, None].expand(-1, -1, dk.shape[-1]))
+                alike.append(dq @ dk.transpose(1, 2))
+        for w, c in zip(self.like, alike):
+            a = a + w * c
         a = a + (idx >= K * n).float()[:, None] * self.turned
         a = a.masked_fill(val[:, None] < 0.5, float("-inf"))
-        blank = (q @ F.normalize(self.none, dim=0))[:, :, None] * self.sharp.exp()
+        blank = (q @ F.normalize(self.none, dim=0))[:, :, None] * self.sharp.exp() + self.like.sum() * self.enough
         a = torch.cat([a, blank], 2).softmax(-1)[:, :, :-1]
         miss = None
         if pairs is not None:       # a place may correspond to several; any of them will do
