@@ -573,6 +573,39 @@ uses the fine-tuned z instead.
 `--seed` picks the noise. The same seed is used for every glyph and every call, so
 edits and interpolations stay comparable.
 
+### Showing the renderer the specimen's own letters
+
+z is one vector per font, and a detail like the curl on Hit Parade's `u` does not survive
+it. With `--refs`, the renderer also looks at the letters themselves. For each letter the
+specimen shows, it compares the shared decoder's drawing with the real one, finds the places
+in the missing letters that look alike, and brings the differences over. Every shown letter
+is offered turned through 180 degrees as well, so a `u` can lend to `h`, `m` and `n`. No
+letter pairs are built in (`reference.py`).
+
+No training font has that curl, so some fonts are given an invented detail while training,
+put consistently wherever it belongs: curls, bent legs, low or high bars (`quirks.py`). It is
+left out where there is no room, so that leaving a stroke alone is taught too.
+
+```bash
+python -m fontspace.train_diffusion --vae runs/base --data data64 --refs 8 --init runs/base/diffusion
+python -m fontspace encode specimens/hit-parade.png -o hit-parade.npz
+python -m fontspace decode hit-parade.npz --diffusion runs/base/diffusion-refs -o hp.png
+```
+
+It writes `runs/base/diffusion-refs/` and leaves the renderer that `--init` names as it is;
+omit `--init` to start from nothing. At every save it prints how well invented details carry
+to unseen letters of held-out fonts, and how well letters without room for them are left alone.
+
+Drawing starts from the matcher's own rough guess noised to 0.5 (`--diffusion-from`), or for a
+fine-tuned `.pt` from its decoder's glyph at 0.4 as before. `encode` and `finetune` save the
+specimen's letters in their output for this; make older files again. Library fonts, mixes and
+edits have no letters to show, and are drawn from z alone.
+
+**So far this has only had short runs on a CPU**, with about 2,500 styles and a half-width
+U-Net (1,200 steps). From the 20 letters of `specimens/hit-parade.png` it curls `h`, `m` and
+`n`, and it does not when `u` is withheld, but the shapes are ragged. Whether a full run makes
+them clean is not known. Watch `m`'s middle leg, and stray marks beside `l`, `k` and `w`.
+
 ## Limitations and next steps
 
 * **Blur.** The VAE decoder averages where style is uncertain; use the diffusion

@@ -164,11 +164,12 @@ def vae_coarse(vae, z, gids, res):
 
 
 @torch.no_grad()
-def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1.0, hint=None):
+def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1.0, hint=None,
+           begin=None):
     """Heun integration of the flow from noise (t=1) to glyphs (t=0).  Returns ink in [0,1].
 
-    start < 1 begins part-way, from the VAE's glyph noised to that level (as in
-    SDEdit): the renderer then only sharpens what the decoder drew, where from pure
+    start < 1 begins part-way, from the VAE's glyph (or `begin`, if given) noised to that
+    level (as in SDEdit): the renderer then only sharpens what the decoder drew, where from pure
     noise it redraws the glyph as z says fonts like this one look.  The renderer is
     trained beside the shared decoder, whose glyphs are blurry where fonts differ,
     so it learns to take detail from z rather than from them; a finetuned decoder's
@@ -177,7 +178,7 @@ def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1
     B, r = len(gids), coarse.shape[-1]
     x = torch.randn(B, 1, r, r, device=coarse.device, generator=generator)
     if start < 1.0:
-        x = (1 - start) * coarse + start * x
+        x = (1 - start) * (coarse if begin is None else begin) + start * x
     n = max(1, round(steps * start))
     ts = torch.linspace(start, 0, n + 1, device=coarse.device)
     steps = n

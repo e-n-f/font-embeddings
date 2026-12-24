@@ -682,9 +682,15 @@ class Run:
         # finetuned decoder's glyphs
         if self.style_z is not None and not getattr(self, "own_z", False):
             z = torch.from_numpy(np.asarray(self.style_z, np.float32)).to(self.dev).expand(len(gids), -1)
+        hint = self.specimen_hint(gids, res)
+        fitted = getattr(self, "_ft_applied", None) not in (None, "(blend)")
+        # the matcher's first guess (its hint's last channel) already has the specimen's
+        # details where the shared decoder's glyph does not; a finetuned decoder has its own
+        begin = hint[:, -1:] if hint is not None and not fitted else None
+        start = self.diffusion_start(guess=begin is not None)
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         x = sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
-                   start=self.diffusion_start(), hint=self.specimen_hint(gids, res))[:, None]
+                   start=start, hint=hint, begin=begin)[:, None]
         if cell != res:
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
         if sharpen != 1.0:   # steepen the edge profile around 50% ink
@@ -717,13 +723,13 @@ class Run:
         finally:
             self.model.dec.load_state_dict(fitted)
 
-    def diffusion_start(self):
+    def diffusion_start(self, guess=False):
         """--diffusion-from, or by default 0.4 for a finetuned decoder (its glyphs are the
         best evidence of the font, and the renderer redraws away what z alone does not
-        imply) and pure noise otherwise."""
+        imply), 0.5 from the reference matcher's guess, and pure noise otherwise."""
         start = self.diff["start"]
         if start is None:
-            start = 0.4 if getattr(self, "_ft_applied", None) not in (None, "(blend)") else 1.0
+            start = 0.4 if getattr(self, "_ft_applied", None) not in (None, "(blend)") else 0.5 if guess else 1.0
         return start
 
     def lookup(self, name):
