@@ -19,6 +19,10 @@ that place's difference.
     other foot; with 20 pixels around it, it looks most like the top left of a turned u.
     Learned features alone settled on any foot and averaged many.
 
+  * A change is brought over only where the letter it comes from began by looking like this
+    one.  An A turned round is much like a V, but if this font's A has its bar a little
+    higher than usual, that is a change to a bar, and the V has none.
+
 Its output is extra input for the U-Net: the matched differences, and its own first guess
 at the letter, which has a loss of its own so that the matching is learned directly.
 """
@@ -53,6 +57,7 @@ def again(f, *args):
 class RefMatcher(nn.Module):
     HINT = 4 + 1        # channels handed to the U-Net: gain, loss, before, after; first guess
     REACH = (8, 14, 20)
+    STRICT = 8.0        # how fast a change fades with strokes nearby that only its own letter has
     PATCH = 8           # size of the pieces brought over, laid every 4 pixels so they overlap
 
     def __init__(self, width=48, key=32, feat=16):
@@ -156,6 +161,11 @@ class RefMatcher(nn.Module):
         fold = dict(output_size=(r, r), kernel_size=self.PATCH, padding=self.PATCH // 2 - 1, stride=4)     # as in unfold
         cover = F.fold(torch.ones(1, self.PATCH ** 2, s * s, device=t.device), **fold)
         moved = F.fold(got[:, f:], **fold) / cover
+        added, lost, was, now = moved.split(1, 1)
+        extra = F.avg_pool2d((was - t).clamp(min=0), 5, 1, 2)
+        fits = (1 - self.STRICT * extra).clamp(0, 1)
+        moved = torch.cat([added * fits, lost * fits, t + (was - t) * fits, t + (now - t) * fits], 1)
+        feat = feat * fits
         logits = torch.logit(t.clamp(0.02, 0.98)) + self.out(self.dec(torch.cat([h0, moved, feat], 1)))
         guess = torch.sigmoid(logits)
         hint = torch.cat([moved, guess * 2 - 1], 1)
