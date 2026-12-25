@@ -687,7 +687,7 @@ class Run:
         # the matcher's first guess (its hint's last channel) already has the specimen's
         # details where the shared decoder's glyph does not; a finetuned decoder has its own
         begin = hint[:, -1:] if hint is not None and not fitted else None
-        start = self.diffusion_start(guess=begin is not None)
+        start = self.diffusion_start()
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         x = sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
                    start=start, hint=hint, begin=begin)[:, None]
@@ -723,13 +723,14 @@ class Run:
         finally:
             self.model.dec.load_state_dict(fitted)
 
-    def diffusion_start(self, guess=False):
+    def diffusion_start(self):
         """--diffusion-from, or by default 0.4 for a finetuned decoder (its glyphs are the
         best evidence of the font, and the renderer redraws away what z alone does not
-        imply), 0.5 from the reference matcher's guess, and pure noise otherwise."""
+        imply) and pure noise otherwise: starting part-way from a blurry drawing (the shared
+        decoder's, or the reference matcher's guess) breaks its edges into square steps."""
         start = self.diff["start"]
         if start is None:
-            start = 0.4 if getattr(self, "_ft_applied", None) not in (None, "(blend)") else 0.5 if guess else 1.0
+            start = 0.4 if getattr(self, "_ft_applied", None) not in (None, "(blend)") else 1.0
         return start
 
     def lookup(self, name):

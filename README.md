@@ -598,15 +598,17 @@ GPU's memory, `--accum 2` works through each batch in two parts, for about half 
 the same training. At every save it prints how well invented details carry
 to unseen letters of held-out fonts, and how well letters without room for them are left alone.
 
-Drawing starts from the matcher's own rough guess noised to 0.5 (`--diffusion-from`), or for a
-fine-tuned `.pt` from its decoder's glyph at 0.4 as before. `encode` and `finetune` save the
+Drawing starts from pure noise, or for a fine-tuned `.pt` from its decoder's glyph at 0.4, as
+without references. With `--diffusion-from T` a plain embedding starts from the matcher's rough
+guess instead of the decoder's glyph. That guess is blurry for characters unlike the ones shown,
+and at 0.5 the renderer breaks the blur into square steps. `encode` and `finetune` save the
 specimen's letters in their output for this; make older files again. Library fonts, mixes and
 edits have no letters to show, and are drawn from z alone.
 
-**So far this has only had short runs on a CPU**, with about 2,500 styles and a half-width
-U-Net (1,200 steps). From the 20 letters of `specimens/hit-parade.png` it curls `h`, `m` and
-`n`, and it does not when `u` is withheld, but the shapes are ragged. Whether a full run makes
-them clean is not known. Watch `m`'s middle leg, and stray marks beside `l`, `k` and `w`.
+**So far:** after 6,000 steps from a renderer trained for 26,000, the 20 letters of
+`specimens/hit-parade.png` give `h`, `m` and `n` their curl, on the last leg only, and most
+characters are clean. Some lone stems (`I`, `l`, `1`, `(`) pick up pieces of curve they should
+not have; those come from the matcher.
 
 ## Limitations and next steps
 
