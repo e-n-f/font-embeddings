@@ -57,6 +57,7 @@ def again(f, *args):
 class RefMatcher(nn.Module):
     HINT = 4 + 1        # channels handed to the U-Net: gain, loss, before, after; first guess
     REACH = (8, 14, 20)
+    NEAR = 6            # pixels around the ink of a shown letter that are offered as places to match
     STRICT = 8.0        # how fast a change fades with strokes nearby that only its own letter has
     PATCH = 8           # size of the pieces brought over, laid every 4 pixels so they overlap
 
@@ -120,9 +121,10 @@ class RefMatcher(nn.Module):
         nv = v.shape[-1]
         v = v.reshape(B, -1, nv)
         n = (r // 2) ** 2
-        # only places with ink near them, before or after, are worth matching; blank paper
-        # is one more thing to match, or an empty corner would have to pick some letter's
-        near = F.max_pool2d(torch.maximum(before, after), 6, 2, 2).flatten(1) > 0.1       # [B*2K, n]
+        # only places with ink near them, before or after, are worth matching.  Some blank
+        # paper must be among them: the inside of a D, or the space beside an I, otherwise finds
+        # nothing blank that stays blank, and takes on the nearest letter's stroke
+        near = F.max_pool2d(torch.maximum(before, after), 2 * self.NEAR, 2, self.NEAR - 1).flatten(1) > 0.1       # [B*2K, n]
         ok = near.view(B, 2 * K, n) & torch.cat([shown, shown], 1)[:, :, None]
         ok = ok.view(B, -1)
         # keep the most any font needs, rounded up so tensor shapes repeat (see FontVAE.encode)
