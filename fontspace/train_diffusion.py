@@ -131,16 +131,15 @@ class Examples(torch.utils.data.IterableDataset):
 @torch.no_grad()
 def ref_inputs(vae, z, g, ref, labels, res):
     """The matcher's (before, after, shown) for the shown letters ref [B, K] of fonts g with style z."""
+    # letters a font has fewer of than K are drawn too, and blanked: the GPU then sees the
+    # same shapes at every step
     B, K = ref.shape
-    fi, ki = (ref >= 0).nonzero(as_tuple=True)
-    before = torch.zeros(B, K, res, res, device=z.device)
-    after = torch.zeros_like(before)
-    if len(fi):
-        gi = ref[fi, ki]
-        real = g[fi, gi]
-        si = nearest_slots(vae, z[fi], gi, to_res(real[:, None], vae.cfg["res"]), labels[fi])
-        before[fi, ki] = (vae_coarse(vae, z[fi], si, res)[:, 0] + 1) / 2
-        after[fi, ki] = real
+    fi, gi = torch.arange(B, device=z.device).repeat_interleave(K), ref.clamp(min=0).flatten()
+    there = (ref >= 0)[:, :, None, None]
+    real = g[fi, gi]
+    si = nearest_slots(vae, z[fi], gi, to_res(real[:, None], vae.cfg["res"]), labels[fi])
+    before = (vae_coarse(vae, z[fi], si, res)[:, 0].view(B, K, res, res) + 1) / 2 * there
+    after = real.view(B, K, *real.shape[1:]) * there
     return before, after, ref >= 0
 
 
@@ -230,6 +229,8 @@ def main():
     p.add_argument("--out", help="default: <vae>/diffusion, or <vae>/diffusion-refs with --refs")
     p.add_argument("--steps", type=int, default=100000)
     p.add_argument("--batch", type=int, default=16, help="fonts per step")
+    p.add_argument("--accum", type=int, default=1, metavar="N",
+                   help="work through each batch in N parts: about 1/N of the memory, same training")
     p.add_argument("--targets", type=int, default=8, help="glyphs per font per step")
     p.add_argument("--base", type=int, default=64, help="U-Net width")
     p.add_argument("--lr", type=float, default=2e-4)
@@ -255,6 +256,8 @@ def main():
     p.add_argument("--init", metavar="DIR", help="start from the renderer in DIR (e.g. one trained without --refs)")
     p.add_argument("--resume", action="store_true")
     a = p.parse_args()
+    if a.accum < 1 or a.batch % a.accum:
+        p.error("--batch must be a multiple of --accum")
     if a.refs and a.refs < 2:
         p.error("--refs needs at least 2 letters")
 
@@ -301,54 +304,57 @@ def main():
     t0, acc = time.time(), 0.0
     net.train()
     first = step
+    fonts = a.batch // a.accum      # at a time
     batches = None
     if a.refs:
         batches = iter(torch.utils.data.DataLoader(
-            Examples(a.data, data.exclude_mono, a.batch, a.targets, a.refs, a.p_quirk, step + 1),
+            Examples(a.data, data.exclude_mono, fonts, a.targets, a.refs, a.p_quirk, step + 1),
             batch_size=None, num_workers=a.workers))
     while step < a.steps:
         ts = time.time()
-        if a.refs:
-            idx, g_np, obs, ref, tg, where, _, places = [np.asarray(x) for x in next(batches)]
-            fi, gi = np.repeat(np.arange(a.batch), a.targets), tg.ravel()
-        else:
-            idx = rng.choice(data.train_idx, a.batch, replace=False)
-            g_np, m_np = data.batch(idx)
-            obs = sample_subsets(m_np, rng)
-            fi, gi = sample_targets(m_np, obs, rng, a.targets)
-        g = torch.from_numpy(g_np).to(dev)
-        fi_t, gi_t = torch.from_numpy(fi).to(dev), torch.from_numpy(gi).to(dev)
-        with torch.no_grad():
-            mu, lv = vae.encode(to_res(g, vres), torch.from_numpy(obs).to(dev))
-            z = mu + a.z_noise * torch.randn_like(mu) * (0.5 * lv).exp()
-            z_font, z = z, z[fi_t]
-            tgt = g[fi_t, gi_t][:, None]
-            labels = labels_t[torch.from_numpy(idx).to(dev)]
-            si_t = nearest_slots(vae, z, gi, to_res(tgt, vres), labels[fi_t])
-            coarse = vae_coarse(vae, z, si_t, data.res)
-            if a.refs:
-                shown = ref_inputs(vae, z_font, g, torch.from_numpy(ref).to(dev), labels, data.res)
-        x0 = tgt * 2 - 1
-        B = len(x0)
-        t = torch.sigmoid(torch.randn(B, device=dev))          # logit-normal: focus mid-noise
-        noise = torch.randn_like(x0)
-        xt = (1 - t)[:, None, None, None] * x0 + t[:, None, None, None] * noise
-        drop = torch.rand(B, device=dev) < a.p_uncond
-        if a.refs:
-            r = data.res
-            pairs = matching_pairs(places, tg, ref, r)
-            hint, guess, miss = net.matcher((coarse[:, 0].view(a.batch, a.targets, r, r) + 1) / 2, *shown,
-                                            pairs=[x.to(dev) if torch.is_tensor(x) else x for x in pairs])
-            no_hint = drop | (torch.rand(B, device=dev) < a.p_uncond)     # fonts with no specimen, too
-            wt = 1 + a.quirk_w * torch.from_numpy(where).to(dev).view(B, 1, r, r)
-            v = net(xt, t, z, si_t, coarse, drop_z=drop, hint=hint, drop_hint=no_hint)
-            loss = ((v - (noise - x0)).pow(2) * wt).mean() + a.guess_w * (
-                F.binary_cross_entropy_with_logits(guess, tgt, reduction="none") * wt).mean() + a.match_w * miss
-        else:
-            v = net(xt, t, z, si_t, coarse, drop_z=drop)
-            loss = F.mse_loss(v, noise - x0)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        for _ in range(a.accum):
+            if a.refs:
+                idx, g_np, obs, ref, tg, where, _, places = [np.asarray(x) for x in next(batches)]
+                fi, gi = np.repeat(np.arange(fonts), a.targets), tg.ravel()
+            else:
+                idx = rng.choice(data.train_idx, fonts, replace=False)
+                g_np, m_np = data.batch(idx)
+                obs = sample_subsets(m_np, rng)
+                fi, gi = sample_targets(m_np, obs, rng, a.targets)
+            g = torch.from_numpy(g_np).to(dev)
+            fi_t, gi_t = torch.from_numpy(fi).to(dev), torch.from_numpy(gi).to(dev)
+            with torch.no_grad():
+                mu, lv = vae.encode(to_res(g, vres), torch.from_numpy(obs).to(dev))
+                z = mu + a.z_noise * torch.randn_like(mu) * (0.5 * lv).exp()
+                z_font, z = z, z[fi_t]
+                tgt = g[fi_t, gi_t][:, None]
+                labels = labels_t[torch.from_numpy(idx).to(dev)]
+                si_t = nearest_slots(vae, z, gi, to_res(tgt, vres), labels[fi_t])
+                coarse = vae_coarse(vae, z, si_t, data.res)
+                if a.refs:
+                    shown = ref_inputs(vae, z_font, g, torch.from_numpy(ref).to(dev), labels, data.res)
+            x0 = tgt * 2 - 1
+            B = len(x0)
+            t = torch.sigmoid(torch.randn(B, device=dev))          # logit-normal: focus mid-noise
+            noise = torch.randn_like(x0)
+            xt = (1 - t)[:, None, None, None] * x0 + t[:, None, None, None] * noise
+            drop = torch.rand(B, device=dev) < a.p_uncond
+            if a.refs:
+                r = data.res
+                pairs = matching_pairs(places, tg, ref, r)
+                hint, guess, miss = net.matcher((coarse[:, 0].view(fonts, a.targets, r, r) + 1) / 2, *shown,
+                                                pairs=[x.to(dev) if torch.is_tensor(x) else x for x in pairs])
+                no_hint = drop | (torch.rand(B, device=dev) < a.p_uncond)     # fonts with no specimen, too
+                wt = 1 + a.quirk_w * torch.from_numpy(where).to(dev).view(B, 1, r, r)
+                v = net(xt, t, z, si_t, coarse, drop_z=drop, hint=hint, drop_hint=no_hint)
+                loss = ((v - (noise - x0)).pow(2) * wt).mean() + a.guess_w * (
+                    F.binary_cross_entropy_with_logits(guess, tgt, reduction="none") * wt).mean() + a.match_w * miss
+            else:
+                v = net(xt, t, z, si_t, coarse, drop_z=drop)
+                loss = F.mse_loss(v, noise - x0)
+            (loss / a.accum).backward()
+            acc += loss.item() / a.accum
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         for gparam in opt.param_groups:
             gparam["lr"] = a.lr * min(1.0, (step + 1) / 1000)
@@ -358,7 +364,6 @@ def main():
             for pe, pn in zip(ema.parameters(), net.parameters()):
                 pe.lerp_(pn, 1 - d)
         step += 1
-        acc += loss.item()
         if step - first in (1, 2, 3, 5, 10, 20, 50):   # early feedback; step 1 includes warm-up
             print(f"  step {step} took {time.time() - ts:.2f}s{memory_report(dev)}", flush=True)
         if a.release_every and step % a.release_every == 0:

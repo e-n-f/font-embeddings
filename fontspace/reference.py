@@ -24,6 +24,7 @@ at the letter, which has a loss of its own so that the matching is learned direc
 """
 from __future__ import annotations
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -120,16 +121,15 @@ class RefMatcher(nn.Module):
         ok = near.view(B, 2 * K, n) & torch.cat([shown, shown], 1)[:, :, None]
         ok = ok.view(B, -1)
         # keep the most any font needs, rounded up so tensor shapes repeat (see FontVAE.encode)
-        m = min(ok.shape[1], max(512, -(-int(ok.sum(1).max()) // 512) * 512))
+        m = min(ok.shape[1], -(-max(1, int(ok.sum(1).max())) // 1024) * 1024)
         val, idx = ok.float().topk(m, dim=1)
         by_font = [None] * B
         if pairs is not None:
             where = torch.full((B, 2 * K * n), -1, device=t.device).scatter_(
                 1, idx, torch.where(val > 0.5, torch.arange(m, device=t.device), -1).expand(B, -1))
-            pb, qi, ki, group, n_groups = pairs
-            pos = where[pb, ki]
-            by_font = [(qi[pb == b], pos[pb == b]) for b in range(B)]
-            group = [group[pb == b] for b in range(B)]
+            qi, ki, group, n_groups = pairs
+            pos = where.gather(1, ki)
+            by_font = [(qi[b], pos[b]) for b in range(B)]
         # One font at a time, and worked out again on the way back rather than kept: a table of
         # every place to draw against every place shown takes gigabytes for a batch of fonts
         got, found = [], []
@@ -146,9 +146,9 @@ class RefMatcher(nn.Module):
         got = torch.cat(got).view(B * T, -1, nv).transpose(1, 2)
         miss = None
         if pairs is not None:       # a place may correspond to several; any of them will do
-            group, ok = torch.cat(group), torch.cat([pos >= 0 for _, pos in by_font])
-            total = torch.zeros(n_groups, device=t.device).index_add(0, group, torch.cat(found).float())
-            known = torch.zeros(n_groups, device=t.device).index_add(0, group, ok.float()) > 0
+            group = group.flatten()     # padding goes to a last group, which is dropped
+            total = torch.zeros(n_groups + 1, device=t.device).index_add(0, group, torch.cat(found).float())[:-1]
+            known = torch.zeros(n_groups + 1, device=t.device).index_add(0, group, (pos >= 0).flatten().float())[:-1] > 0
             miss = -(total.clamp(min=1e-5).log() * known).sum() / known.sum().clamp(min=1)
         f = self.cfg["feat"]
         s = r // 4
@@ -165,11 +165,12 @@ class RefMatcher(nn.Module):
 def matching_pairs(places, targets, refs, r):
     """Which places of the shown letters correspond to which of the letters to draw, from where
     a quirk was put.  places [B, P, 4] (character, y, x, turned; -1 padded), targets [B, T] and
-    refs [B, K] characters.  -> index tensors (font, query cell, key cell, group), groups: each
-    group is one place to draw with all the places that would do for it."""
+    refs [B, K] characters.  -> index tensors [B, P] (query cell, key cell, group), groups: each
+    group is one place to draw with all the places that would do for it.  P and groups are
+    padded to powers of two, so the GPU sees only a few shapes (each new one is compiled)."""
     B, T = targets.shape
     K, qn, kn = refs.shape[1], r // 4, r // 2
-    out, groups = [], 0
+    out, groups = [[] for _ in range(B)], 0
     for b in range(B):
         pl = [p for p in places[b].tolist() if p[0] >= 0]
         src = [(k, p) for p in pl for k in (refs[b] == p[0]).nonzero()[0]]
@@ -190,7 +191,13 @@ def matching_pairs(places, targets, refs, r):
                             kx = round((sx + 4 * gx + 0.5 - p[2] - 0.5) / 2)
                             keys += [((k + K * turned) * kn * kn + y * kn + x) for y in range(ky - 1, ky + 2)
                                      for x in range(kx - 1, kx + 2) if 0 <= y < kn and 0 <= x < kn]
-                        out += [(b, t * qn * qn + gy * qn + gx, k, groups) for k in set(keys)]
+                        out[b] += [(t * qn * qn + gy * qn + gx, k, groups) for k in set(keys)]
                         groups += bool(keys)
-    a = torch.tensor(out, dtype=torch.long).reshape(-1, 4)
-    return a[:, 0], a[:, 1], a[:, 2], a[:, 3], groups
+    P = 1 << (max(1024, *map(len, out)) - 1).bit_length()
+    G = 1 << (max(256, groups) - 1).bit_length()
+    a = np.tile(np.array([0, 0, G]), (B, P, 1))
+    for b, o in enumerate(out):
+        if o:
+            a[b, :len(o)] = o
+    a = torch.from_numpy(a)
+    return a[..., 0], a[..., 1], a[..., 2], G

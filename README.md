@@ -593,7 +593,9 @@ python -m fontspace decode hit-parade.npz --diffusion runs/base/diffusion-refs -
 ```
 
 It writes `runs/base/diffusion-refs/` and leaves the renderer that `--init` names as it is;
-omit `--init` to start from nothing. At every save it prints how well invented details carry
+omit `--init` to start from nothing. If it does not fit in the
+GPU's memory, `--accum 2` works through each batch in two parts, for about half the memory and
+the same training. At every save it prints how well invented details carry
 to unseen letters of held-out fonts, and how well letters without room for them are left alone.
 
 Drawing starts from the matcher's own rough guess noised to 0.5 (`--diffusion-from`), or for a
