@@ -27,6 +27,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 
 def _conv(i, o, stride=1, dil=1):
@@ -41,6 +42,11 @@ def surroundings(x, reach):
     u = F.unfold(small, k, padding=k // 2).transpose(1, 2)
     u = u - u.mean(-1, keepdim=True)
     return u / u.norm(dim=-1, keepdim=True).clamp(min=1.0)      # nearly blank ones stay short
+
+
+def again(f, *args):
+    """f(*args), in training worked out a second time for the gradient rather than kept: saves memory."""
+    return checkpoint(f, *args, use_reentrant=False) if torch.is_grad_enabled() else f(*args)
 
 
 class RefMatcher(nn.Module):
@@ -71,6 +77,20 @@ class RefMatcher(nn.Module):
     def _embed(self, x):
         return F.normalize(self.kq(x.flatten(2).transpose(1, 2)), dim=-1)
 
+    def _match(self, q, k, v, ok, turned, near_q, near_k, pairs):
+        """One font: q [Q, key] places to draw, k, v [m, .] places shown, of which ok are real and
+        turned are turned; near_q, near_k their surroundings at each reach.
+        -> what is brought over [Q, nv], and how much each pair counted."""
+        a = q @ k.T * self.sharp.exp()
+        for w, dq, dk in zip(self.like, near_q, near_k):
+            a = a + w * (dq @ dk.T)
+        a = a + turned.float() * self.turned
+        a = a.masked_fill(~ok, float("-inf"))
+        blank = (q @ F.normalize(self.none, dim=0))[:, None] * self.sharp.exp() + self.like.sum() * self.enough
+        a = torch.cat([a, blank], 1).softmax(-1)[:, :-1]
+        found = None if pairs is None else a[pairs[0], pairs[1].clamp(min=0)] * (pairs[1] >= 0)
+        return a @ v, found
+
     def forward(self, target, before, after, shown, pairs=None):
         """target [B, T, r, r]: the decoder's drawings of the letters to draw, ink in 0..1.
         before, after [B, K, r, r]: its drawings of the shown letters, and their real glyphs.
@@ -85,9 +105,9 @@ class RefMatcher(nn.Module):
         t = target.flatten(0, 1)[:, None]
         h0 = self.f0(t)
         q = self._embed(self.f1(h0)[:, :, ::2, ::2]).view(B, -1, self.kq.out_features)
-        k = self._embed(self.f1(self.f0(before))).view(B, -1, self.kq.out_features)
+        k = again(lambda x: self._embed(self.f1(self.f0(x))), before).view(B, -1, self.kq.out_features)
         diff = after - before
-        v = self.val(torch.cat([before, after, diff], 1)).flatten(2).transpose(1, 2)
+        v = again(self.val, torch.cat([before, after, diff], 1)).flatten(2).transpose(1, 2)
         pieces = F.unfold(torch.cat([diff.clamp(min=0), (-diff).clamp(min=0), before, after], 1),
                           self.PATCH, padding=self.PATCH // 2 - 1, stride=2).transpose(1, 2)
         v = torch.cat([v, pieces], 2)
@@ -102,33 +122,34 @@ class RefMatcher(nn.Module):
         # keep the most any font needs, rounded up so tensor shapes repeat (see FontVAE.encode)
         m = min(ok.shape[1], max(512, -(-int(ok.sum(1).max()) // 512) * 512))
         val, idx = ok.float().topk(m, dim=1)
-        k = k.gather(1, idx[:, :, None].expand(-1, -1, k.shape[-1]))
-        v = v.gather(1, idx[:, :, None].expand(-1, -1, nv))
-        a = q @ k.transpose(1, 2) * self.sharp.exp()
-        with torch.no_grad():
-            alike = []
-            for reach in self.REACH:
-                dq = surroundings(t, reach).view(B * T, r // 2, r // 2, -1)[:, ::2, ::2].reshape(B, a.shape[1], -1)
-                dk = surroundings(before, reach).reshape(B, 2 * K * n, -1)
-                dk = dk.gather(1, idx[:, :, None].expand(-1, -1, dk.shape[-1]))
-                alike.append(dq @ dk.transpose(1, 2))
-        for w, c in zip(self.like, alike):
-            a = a + w * c
-        a = a + (idx >= K * n).float()[:, None] * self.turned
-        a = a.masked_fill(val[:, None] < 0.5, float("-inf"))
-        blank = (q @ F.normalize(self.none, dim=0))[:, :, None] * self.sharp.exp() + self.like.sum() * self.enough
-        a = torch.cat([a, blank], 2).softmax(-1)[:, :, :-1]
+        by_font = [None] * B
+        if pairs is not None:
+            where = torch.full((B, 2 * K * n), -1, device=t.device).scatter_(
+                1, idx, torch.where(val > 0.5, torch.arange(m, device=t.device), -1).expand(B, -1))
+            pb, qi, ki, group, n_groups = pairs
+            pos = where[pb, ki]
+            by_font = [(qi[pb == b], pos[pb == b]) for b in range(B)]
+            group = [group[pb == b] for b in range(B)]
+        # One font at a time, and worked out again on the way back rather than kept: a table of
+        # every place to draw against every place shown takes gigabytes for a batch of fonts
+        got, found = [], []
+        for b in range(B):
+            i, letters = idx[b], slice(b * T, (b + 1) * T)
+            with torch.no_grad():
+                near_q = [surroundings(t[letters], reach).view(T, r // 2, r // 2, -1)[:, ::2, ::2].flatten(0, 2)
+                          for reach in self.REACH]
+                near_k = [surroundings(before.view(B, 2 * K, 1, r, r)[b], reach).flatten(0, 1)[i]
+                          for reach in self.REACH]
+            g, p = again(self._match, q[b], k[b, i], v[b, i], val[b] > 0.5, i >= K * n, near_q, near_k, by_font[b])
+            got.append(g)
+            found.append(p)
+        got = torch.cat(got).view(B * T, -1, nv).transpose(1, 2)
         miss = None
         if pairs is not None:       # a place may correspond to several; any of them will do
-            b, qi, ki, group, n_groups = pairs
-            where = torch.full((B, 2 * K * n), -1, device=a.device).scatter_(
-                1, idx, torch.where(val > 0.5, torch.arange(m, device=a.device), -1).expand(B, -1))
-            pos = where[b, ki]
-            p = a[b, qi, pos.clamp(min=0)] * (pos >= 0)
-            total = torch.zeros(n_groups, device=a.device).index_add(0, group, p.float())
-            known = torch.zeros(n_groups, device=a.device).index_add(0, group, (pos >= 0).float()) > 0
+            group, ok = torch.cat(group), torch.cat([pos >= 0 for _, pos in by_font])
+            total = torch.zeros(n_groups, device=t.device).index_add(0, group, torch.cat(found).float())
+            known = torch.zeros(n_groups, device=t.device).index_add(0, group, ok.float()) > 0
             miss = -(total.clamp(min=1e-5).log() * known).sum() / known.sum().clamp(min=1)
-        got = (a @ v).view(B * T, -1, nv).transpose(1, 2)
         f = self.cfg["feat"]
         s = r // 4
         feat = F.interpolate(got[:, :f].reshape(B * T, f, s, s), size=(r, r), mode="bilinear", align_corners=False)
