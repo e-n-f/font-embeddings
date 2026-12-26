@@ -209,6 +209,22 @@ def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1
     return ((x.clamp(-1, 1) + 1) / 2)[:, 0]
 
 
+def firm(x, hard=16, lo=0.25, hi=0.75):
+    """x [N, r, r], drawings made in one step -> the same with crisp edges and clean paper.
+    One step gives the average of what the renderer might draw: whole, but soft where it is
+    unsure, and with a grain from the noise.  Contrast around half ink would lose hairlines,
+    which are nowhere near black, so each drawing's cut-off is put where its ink stays the
+    same (between lo and hi)."""
+    ink = (x * (x > 0.1)).sum((1, 2), keepdim=True)          # without the grain
+    lo, hi = torch.full_like(ink, lo), torch.full_like(ink, hi)
+    for _ in range(20):
+        at = (lo + hi) / 2
+        more = (torch.sigmoid((x - at) * hard) - torch.sigmoid(-at * hard)).sum((1, 2), keepdim=True) > ink
+        lo, hi = torch.where(more, at, lo), torch.where(more, hi, at)
+    white, black = torch.sigmoid(-at * hard), torch.sigmoid((1 - at) * hard)
+    return ((torch.sigmoid((x - at) * hard) - white) / (black - white)).clamp(0, 1)
+
+
 def most_typical(draws):
     """draws [N, B, r, r]: N drawings of each glyph -> [B], for each glyph which one
     overlaps the others most.  A break or a stray mark is seldom in the same place twice."""

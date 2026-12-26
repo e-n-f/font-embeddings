@@ -98,7 +98,7 @@ class Run:
         self.specimen = None      # (glyphs, mask) the font comes from, for a renderer with references
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
-    def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0, start=None, draws=None):
+    def use_diffusion(self, path=None, steps=None, guidance=2.0, seed=0, start=None, draws=None):
         from .diffusion import GlyphUNet, load_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
@@ -672,7 +672,7 @@ class Run:
         self.model.dec.load_state_dict(sd)
 
     @torch.no_grad()
-    def decode(self, z, cell=SPECIMEN_CELL, sharpen=1.0, forms=None):
+    def decode(self, z, cell=SPECIMEN_CELL, sharpen=None, forms=None):
         """Full font as ink coverage [N_GLYPHS, cell, cell].
 
         Logits are upsampled before the sigmoid, which gives clean edges at a
@@ -688,11 +688,11 @@ class Run:
         logits = self.model.decode(zt.expand(len(gids), -1), gids)
         if cell != self.res:
             logits = F.interpolate(logits, size=(cell, cell), mode="bicubic", align_corners=False)
-        return torch.sigmoid(logits * sharpen)[:, 0].cpu().numpy()
+        return torch.sigmoid(logits * (sharpen or 1.0))[:, 0].cpu().numpy()
 
     @torch.no_grad()
     def _decode_diffusion(self, zt, gids, cell, sharpen):
-        from .diffusion import most_typical, sample, vae_coarse
+        from .diffusion import firm, most_typical, sample, vae_coarse
         net, d = self.diff["net"], self.diff
         res = net.cfg["res"]
         z = zt.expand(len(gids), -1)
@@ -711,15 +711,21 @@ class Run:
         start = self.diffusion_start()
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         draws = d["draws"] or (1 if hint is None else 5)
+        # shown the specimen's letters, the renderer's first step is its best (README); without
+        # them, or starting from a finetuned decoder's glyphs, one step is only a blur
+        steps = d["steps"] or (1 if hint is not None and start == 1 else 25)
         x = torch.stack([
-            sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
+            sample(net, z, gids, coarse, steps=steps, guidance=d["guidance"],
                    start=start, hint=hint, begin=begin, progress=progress_line(i, draws))
             for i in range(draws)])
         best = most_typical(x)
         x = x.flatten(0, 1)[:, None]
         if cell != res:
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
-        if sharpen != 1.0:   # steepen the edge profile around 50% ink
+        if sharpen is None and hint is not None and steps == 1:
+            x = firm(x[:, 0])[:, None]
+            best = most_typical(x.view(draws, len(gids), cell, cell))
+        elif sharpen not in (None, 1.0):   # steepen the edge profile around 50% ink
             x = torch.sigmoid((x - 0.5) * 8 * sharpen)
         # every drawing [N, glyphs, cell, cell], and which of each glyph's was kept
         self.drawings = x[:, 0].view(draws, len(gids), cell, cell).cpu().numpy(), best.cpu().numpy()
@@ -1326,12 +1332,15 @@ def main(argv=None):
                            help="replace glyphs caught between two incompatible forms by the nearest clean step")
         s.add_argument("-o", "--out", required=True)
         s.add_argument("--cell", type=int, default=SPECIMEN_CELL)
-        s.add_argument("--sharpen", type=float, default=1.0)
+        s.add_argument("--sharpen", type=float, default=None, metavar="X",
+                       help="above 1 makes edges harder; 1 leaves them as drawn (default: 1, but drawings "
+                            "made in one diffusion step are made crisp, each keeping its amount of ink)")
         s.add_argument("--diffusion", nargs="?", const="", default=None, metavar="PATH",
                        help="draw with the diffusion renderer (default location: <run>/diffusion)")
         s.add_argument("--guidance", type=float, default=2.0,
                        help="diffusion: >1 exaggerates what is specific to the font")
-        s.add_argument("--diffusion-steps", type=int, default=25)
+        s.add_argument("--diffusion-steps", type=int, default=None, metavar="N",
+                       help="default 1 for a renderer shown the specimen's letters, else 25")
         s.add_argument("--diffusion-own-z", action="store_true",
                        help="diffusion on a finetuned .pt: take style from its finetuned z, not its "
                             "z before finetuning (the finetuned z can be far from any training font)")

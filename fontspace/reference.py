@@ -220,6 +220,15 @@ class RefMatcher(nn.Module):
             apart = (F.fold(ds ** 2, **fold) / cover - (F.fold(ds, **fold) / cover) ** 2).clamp(min=0).sqrt()
             apart = F.avg_pool2d(apart, 7, 1, 3)
             fits = fits * (1 - (apart - self.CLASH) / self.CLASH).clamp(0, 1)
+            # A stroke in empty space looks at home in the empty space by any letter: the bowl of
+            # a B that hangs below the line turns up under every other letter, and turned, over
+            # it.  So what is added must join on to the letter, as the tail of a 5 does on an S
+            ink = t + (now - t).clamp(min=0) * fits
+            joined = ink * (F.max_pool2d(t, 5, 1, 2) > 0.15)    # or be where the letter nearly is
+            for _ in range(r):
+                joined = torch.minimum(F.max_pool2d(joined, 3, 1, 1), ink)
+            loose = (ink - joined) / ink.clamp(min=0.1)
+            fits = fits * (1 - F.max_pool2d(loose, 3, 1, 1)).clamp(0, 1)
         moved = torch.cat([added * fits, lost * fits, t + (was - t) * fits, t + (now - t) * fits], 1)
         feat = feat * fits
         logits = torch.logit(t.clamp(0.02, 0.98)) + self.out(self.dec(torch.cat([h0, moved, feat], 1)))

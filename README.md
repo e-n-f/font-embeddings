@@ -609,12 +609,19 @@ Each character is drawn five times, and the drawing most like the others is kept
 a stray mark is seldom in the same place twice. `--draws 1` is five times as fast.
 To choose for yourself, add `--save-draws`: beside `out.png` it writes `out-draws.png`, with every
 drawing of each character in a row and the one that was kept framed in black. Its cells are the
-same size as the ones in `out.png`, for pasting there. `--diffusion-steps 6` looks much like 12
-and takes half as long, which leaves time for more drawings.
+same size as the ones in `out.png`, for pasting there.
+
+It is drawn in a single step by default, then made crisp. The first step is an average of what
+the renderer might draw, soft where it is unsure; later steps commit to something definite, and
+where parts of a letter commit to different things it breaks. On 16 held-out fonts
+one step was closer to the real letters than six (overlap 0.71 against 0.68).
+`--diffusion-steps 6` is the other look, `--sharpen 1` shows the one step as drawn, and the soft
+places in that are the ones to check. A specimen's letters are best on their usual baseline: a
+`B` that hangs below the line gives the letters like it the same drop.
 
 **So far:** after 12,000 steps from a renderer trained for 26,000, the 20 letters of
-`specimens/hit-parade.png` give `h`, `m` and `n` their curl, and most characters are clean.
-`H`, `L`, `K` and `W` still have small breaks. Habits of structure carry over only in part:
+`specimens/hit-parade.png` give `h`, `m` and `n` their curl, and the characters are whole;
+`J`, `W` and `@` are the least sure. Habits of structure carry over only in part:
 Malenia's low `E` bar lowers the bar of `F`, but not of `H`.
 
 ## Limitations and next steps
