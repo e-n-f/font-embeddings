@@ -57,8 +57,10 @@ def again(f, *args):
 class RefMatcher(nn.Module):
     HINT = 4 + 1        # channels handed to the U-Net: gain, loss, before, after; first guess
     REACH = (8, 14, 20)
+    SLIGHT = 0.22       # change in ink too slight to pass on, where the vote is divided
     NEAR = 6            # pixels around the ink of a shown letter that are offered as places to match
     STRICT = 8.0        # how fast a change fades with strokes nearby that only its own letter has
+    FAR, RIM = 4, 3     # how far such a stroke is followed, and the margin around it, in pixels
     PATCH = 8           # size of the pieces brought over, laid every 4 pixels so they overlap
 
     def __init__(self, width=48, key=32, feat=16):
@@ -87,7 +89,8 @@ class RefMatcher(nn.Module):
     def _match(self, q, k, v, ok, lender, n_lenders, turned, near_q, near_k, pairs):
         """One font: q [Q, key] places to draw, k, v [m, .] places shown, of which ok are real and
         turned are turned; near_q, near_k their surroundings at each reach.
-        -> what is brought over [Q, nv], and how much each pair counted."""
+        -> what is brought over [Q, nv], and how much each pair counted (when drawing, how sure
+        the vote is instead)."""
         a = q @ k.T * self.sharp.exp()
         for w, dq, dk in zip(self.like, near_q, near_k):
             a = a + w * (dq @ dk.T)
@@ -97,7 +100,7 @@ class RefMatcher(nn.Module):
         a = torch.cat([a, blank], 1).softmax(-1)[:, :-1]
         found = None if pairs is None else a[pairs[0], pairs[1].clamp(min=0)] * (pairs[1] >= 0)
         if not self.training and pairs is None:
-            return self._majority(a, v, lender, n_lenders), found
+            return self._majority(a, v, lender, n_lenders)
         return a @ v, found
 
     def _majority(self, a, v, lender, n_lenders):
@@ -105,7 +108,8 @@ class RefMatcher(nn.Module):
         shown, rather than the mean.  Where T says a stem is straight and a fifth of the vote
         goes to U's bent leg, the mean is a stem with the ghost of a bend, and the renderer
         draws the ghost.  A letter with a clear lender is unaffected.
-        a [Q, m] votes, v [m, nv], lender [m] which letter each place is in."""
+        a [Q, m] votes, v [m, nv], lender [m] which letter each place is in.
+        -> [Q, nv], and the largest share of the vote any letter has [Q]."""
         votes, says = [], []
         for l in range(n_lenders):
             mine = a * (lender == l)
@@ -121,7 +125,7 @@ class RefMatcher(nn.Module):
             upto = w[:, :, None].expand_as(x).gather(1, order).cumsum(1)
             at = (upto < 0.5 * upto[:, -1:]).sum(1, keepdim=True).clamp(max=n_lenders)
             out.append(x.gather(1, at)[:, 0])
-        return torch.cat(out)
+        return torch.cat(out), votes[:, :-1].amax(1)
 
     def forward(self, target, before, after, shown, pairs=None):
         """target [B, T, r, r]: the decoder's drawings of the letters to draw, ink in 0..1.
@@ -191,6 +195,22 @@ class RefMatcher(nn.Module):
         added, lost, was, now = moved.split(1, 1)
         extra = F.avg_pool2d((was - t).clamp(min=0), 5, 1, 2)
         fits = (1 - self.STRICT * extra).clamp(0, 1)
+        if found[0] is not None and pairs is None:
+            # the stroke the letter lacks can be thicker or further along in the real font: Series
+            # D's A has its bar lower than the decoder's, and V took the rest of it.  So follow
+            # the ink that would be added on from there
+            new = (now - t).clamp(min=0)
+            for _ in range(self.FAR):
+                extra = torch.maximum(extra, F.max_pool2d(extra, 3, 1, 1) * new)
+            extra = torch.maximum(extra, F.max_pool2d(extra * new, 2 * self.RIM + 1, 1, self.RIM))
+            fits = (1 - self.STRICT * extra).clamp(0, 1)
+            # the renderer draws a faint smudge as a nick in a stem.  A slight change counts only
+            # where one letter has most of the vote, as when the letter to draw is itself shown
+            sure = F.interpolate(torch.cat(found).view(B * T, 1, s, s), size=(r, r), mode="bilinear",
+                                 align_corners=False)
+            least = (self.SLIGHT * ((1 - sure) / 0.3).clamp(0, 1)).clamp(min=1e-3)
+            much = F.max_pool2d(F.avg_pool2d(added + lost, 3, 1, 1), 5, 1, 2)
+            fits = fits * ((much - least) / least).clamp(0, 1)
         moved = torch.cat([added * fits, lost * fits, t + (was - t) * fits, t + (now - t) * fits], 1)
         feat = feat * fits
         logits = torch.logit(t.clamp(0.02, 0.98)) + self.out(self.dec(torch.cat([h0, moved, feat], 1)))
