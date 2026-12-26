@@ -61,6 +61,7 @@ class RefMatcher(nn.Module):
     NEAR = 6            # pixels around the ink of a shown letter that are offered as places to match
     STRICT = 8.0        # how fast a change fades with strokes nearby that only its own letter has
     FAR, RIM = 4, 3     # how far such a stroke is followed, and the margin around it, in pixels
+    CLASH = 0.14        # disagreement between overlapping pieces at which they start to fade
     PATCH = 8           # size of the pieces brought over, laid every 4 pixels so they overlap
 
     def __init__(self, width=48, key=32, feat=16):
@@ -211,6 +212,14 @@ class RefMatcher(nn.Module):
             least = (self.SLIGHT * ((1 - sure) / 0.3).clamp(0, 1)).clamp(min=1e-3)
             much = F.max_pool2d(F.avg_pool2d(added + lost, 3, 1, 1), 5, 1, 2)
             fits = fits * ((much - least) / least).clamp(0, 1)
+            # A letter unlike any shown is matched piecemeal, a bit from each.  Pieces that do not
+            # fit together where they overlap are dropped, as in Math & Design's W; a detail that
+            # comes whole from one letter is kept
+            p2 = self.PATCH ** 2
+            ds = got[:, f:f + p2] - got[:, f + p2:f + 2 * p2]
+            apart = (F.fold(ds ** 2, **fold) / cover - (F.fold(ds, **fold) / cover) ** 2).clamp(min=0).sqrt()
+            apart = F.avg_pool2d(apart, 7, 1, 3)
+            fits = fits * (1 - (apart - self.CLASH) / self.CLASH).clamp(0, 1)
         moved = torch.cat([added * fits, lost * fits, t + (was - t) * fits, t + (now - t) * fits], 1)
         feat = feat * fits
         logits = torch.logit(t.clamp(0.02, 0.98)) + self.out(self.dec(torch.cat([h0, moved, feat], 1)))

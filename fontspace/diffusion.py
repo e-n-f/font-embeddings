@@ -165,7 +165,7 @@ def vae_coarse(vae, z, gids, res):
 
 @torch.no_grad()
 def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1.0, hint=None,
-           begin=None):
+           begin=None, progress=None):
     """Heun integration of the flow from noise (t=1) to glyphs (t=0).  Returns ink in [0,1].
 
     start < 1 begins part-way, from the VAE's glyph (or `begin`, if given) noised to that
@@ -175,6 +175,7 @@ def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1
     so it learns to take detail from z rather than from them; a finetuned decoder's
     serifs, which z alone does not imply, are then redrawn away."""
     # hint: from the specimen's letters (reference.py); guidance exaggerates it along with z
+    # progress: called with (steps done, steps) after each step
     B, r = len(gids), coarse.shape[-1]
     x = torch.randn(B, 1, r, r, device=coarse.device, generator=generator)
     if start < 1.0:
@@ -202,6 +203,9 @@ def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1
         if i < steps - 1:
             x1 = x + (t1 - t0) * 0.5 * (v0 + vel(x1, t1))
         x = x1
+        if progress:
+            x[0, 0, 0, 0].item()      # wait for the GPU, which otherwise runs behind
+            progress(i + 1, steps)
     return ((x.clamp(-1, 1) + 1) / 2)[:, 0]
 
 

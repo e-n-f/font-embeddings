@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 
 import numpy as np
 import torch
@@ -44,6 +45,26 @@ from .model import FontVAE
 def steps_arg(v):
     """A step count, or "auto" (None): until the fit stops improving."""
     return None if v == "auto" else int(v)
+
+
+def progress_line(draw, draws):
+    """For sample(progress=...): rewrites one line on the terminal with how far the drawing
+    is and about how long is left.  None, so nothing, if the output is not a terminal."""
+    if not sys.stderr.isatty():
+        return None
+    if draw == 0:
+        progress_line.began = time.time()
+
+    def show(step, steps):
+        done, total = draw * steps + step, draws * steps
+        left = round((time.time() - progress_line.began) * (total - done) / done)
+        which = f"drawing {draw + 1} of {draws}, " if draws > 1 else ""
+        end = f"about {left // 60}:{left % 60:02d} left" if done < total else ""
+        print(f"\r  {which}step {step} of {steps} ({100 * done // total}%) {end}".ljust(70), end="",
+              file=sys.stderr, flush=True)
+        if done == total:
+            print("\r" + " " * 70 + "\r", end="", file=sys.stderr, flush=True)
+    return show
 
 
 class Run:
@@ -692,7 +713,8 @@ class Run:
         draws = d["draws"] or (1 if hint is None else 5)
         x = most_typical(torch.stack([
             sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
-                   start=start, hint=hint, begin=begin) for _ in range(draws)]))[:, None]
+                   start=start, hint=hint, begin=begin, progress=progress_line(i, draws))
+            for i in range(draws)]))[:, None]
         if cell != res:
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
         if sharpen != 1.0:   # steepen the edge profile around 50% ink
