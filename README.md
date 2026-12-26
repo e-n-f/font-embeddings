@@ -607,6 +607,10 @@ edits have no letters to show, and are drawn from z alone.
 
 Each character is drawn five times, and the drawing most like the others is kept: a break or
 a stray mark is seldom in the same place twice. `--draws 1` is five times as fast.
+To choose for yourself, add `--save-draws`: beside `out.png` it writes `out-draws.png`, with every
+drawing of each character in a row and the one that was kept framed in black. Its cells are the
+same size as the ones in `out.png`, for pasting there. `--diffusion-steps 6` looks much like 12
+and takes half as long, which leaves time for more drawings.
 
 **So far:** after 12,000 steps from a renderer trained for 26,000, the 20 letters of
 `specimens/hit-parade.png` give `h`, `m` and `n` their curl, and most characters are clean.

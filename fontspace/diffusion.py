@@ -210,11 +210,10 @@ def sample(net, z, gids, coarse, steps=25, guidance=2.0, generator=None, start=1
 
 
 def most_typical(draws):
-    """draws [N, B, r, r]: N drawings of each glyph -> [B, r, r], for each glyph the one that
+    """draws [N, B, r, r]: N drawings of each glyph -> [B], for each glyph which one
     overlaps the others most.  A break or a stray mark is seldom in the same place twice."""
     ink = (draws > 0.5).flatten(2).float()                                  # [N, B, r*r]
     both = torch.einsum("ibp,jbp->bij", ink, ink)
     size = ink.sum(2).T                                                     # [B, N]
     either = size[:, :, None] + size[:, None] - both
-    best = (both / either.clamp(min=1)).sum(2).argmax(1)
-    return draws[best, torch.arange(draws.shape[1], device=draws.device)]
+    return (both / either.clamp(min=1)).sum(2).argmax(1)

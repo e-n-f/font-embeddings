@@ -33,11 +33,11 @@ import time
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from .forms import VARIANT_CHARS, VARIANT_OF_CHAR, char_slots, describe, parse_form_overrides
 from .knobs import KNOBS
-from .layout import CHAR_INDEX, N_GLYPHS, SPECIMEN_CELL, compose_specimen, slice_specimen
+from .layout import CHARSET, CHAR_INDEX, N_GLYPHS, SPECIMEN_CELL, compose_specimen, slice_specimen
 from .model import FontVAE
 
 
@@ -711,15 +711,19 @@ class Run:
         start = self.diffusion_start()
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         draws = d["draws"] or (1 if hint is None else 5)
-        x = most_typical(torch.stack([
+        x = torch.stack([
             sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
                    start=start, hint=hint, begin=begin, progress=progress_line(i, draws))
-            for i in range(draws)]))[:, None]
+            for i in range(draws)])
+        best = most_typical(x)
+        x = x.flatten(0, 1)[:, None]
         if cell != res:
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
         if sharpen != 1.0:   # steepen the edge profile around 50% ink
             x = torch.sigmoid((x - 0.5) * 8 * sharpen)
-        return x[:, 0].cpu().numpy()
+        # every drawing [N, glyphs, cell, cell], and which of each glyph's was kept
+        self.drawings = x[:, 0].view(draws, len(gids), cell, cell).cpu().numpy(), best.cpu().numpy()
+        return self.drawings[0][self.drawings[1], np.arange(len(gids))]
 
     def specimen_hint(self, gids, res):
         """What the specimen's own letters say about the glyphs to draw (reference.py), or
@@ -1102,7 +1106,13 @@ def cmd_decode(a, run):
         if run.specimen is None:
             print("note: no specimen saved with this font (library fonts, mixes, edits, and files from "
                   "before references have none), so it is drawn from its z alone", file=sys.stderr)
+    if a.save_draws and not run.diff:
+        sys.exit("--save-draws is for --diffusion: the decoder alone draws each glyph only one way")
     glyphs = run.decode(z, a.cell, a.sharpen, forms=pick)
+    if a.save_draws:
+        name = os.path.splitext(a.out)[0] + "-draws.png"
+        drawings_sheet(*run.drawings).save(name)
+        print(f"wrote {name}", file=sys.stderr)
     if a.waist:
         glyphs = bend_waist(a, glyphs)
     img = compose_specimen(glyphs, None, a.cell)
@@ -1110,6 +1120,27 @@ def cmd_decode(a, run):
         img = stack([img] + [text_image(glyphs, t, a.cell) for t in a.text], pad=a.cell // 4)
     img.save(a.out)
     print(f"wrote {a.out}", file=sys.stderr)
+
+
+def drawings_sheet(draws, best, rows=16, gap=6):
+    """Every drawing of every character, to choose among: a row for each character with its
+    drawings side by side, in columns of `rows` characters.  The cells are the size of the ones
+    in the decoded picture, so one can be pasted there; the one it has is framed in black."""
+    n, count, cell = draws.shape[:3]
+    label, step = cell // 2, cell + gap
+    width = label + n * step + gap
+    out = Image.new("L", (-(-count // rows) * width, rows * step + gap), 200)
+    pen, font = ImageDraw.Draw(out), ImageFont.load_default(cell // 3)
+    for i in range(count):
+        x, y = i // rows * width + label, i % rows * step + gap
+        pen.text((x - label // 2, y + cell // 2), CHARSET[i], fill=0, font=font, anchor="mm")
+        for k in range(n):
+            if k == best[i]:
+                pen.rectangle((x + k * step - gap, y - gap, x + k * step + cell + gap - 1, y + cell + gap - 1), fill=0)
+        for k in range(n):
+            ink = np.clip(draws[k, i], 0, 1)
+            out.paste(Image.fromarray((255 - ink * 255).round().astype(np.uint8)), (x + k * step, y))
+    return out
 
 
 def bend_waist(a, glyphs):
@@ -1280,6 +1311,9 @@ def main(argv=None):
         if name == "decode":
             s.add_argument("embedding")
             s.add_argument("--text", action="append", help="also set a line of text (repeatable)")
+            s.add_argument("--save-draws", action="store_true",
+                           help="diffusion: also save every drawing of every character, as OUT-draws.png, "
+                                "to choose among (see --draws)")
             s.add_argument("--waist", nargs="?", const="auto", metavar="SPEC.png",
                            help="bend the capitals the specimen lacks so their middle bars sit as high as "
                                 "in its E, F and H (default: the specimen the font was made from)")
