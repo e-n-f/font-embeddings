@@ -96,18 +96,16 @@ class RefMatcher(nn.Module):
         blank = (q @ F.normalize(self.none, dim=0))[:, None] * self.sharp.exp() + self.like.sum() * self.enough
         a = torch.cat([a, blank], 1).softmax(-1)[:, :-1]
         found = None if pairs is None else a[pairs[0], pairs[1].clamp(min=0)] * (pairs[1] >= 0)
-        got = a @ v
         if not self.training and pairs is None:
-            np = 4 * self.PATCH ** 2
-            got = torch.cat([got[:, :-np], self._majority(a, v[:, -np:], lender, n_lenders)], 1)
-        return got, found
+            return self._majority(a, v, lender, n_lenders), found
+        return a @ v, found
 
     def _majority(self, a, v, lender, n_lenders):
-        """The patches that most of the vote agrees on: the weighted median over the letters
+        """What most of the vote agrees on: the weighted median over the letters
         shown, rather than the mean.  Where T says a stem is straight and a fifth of the vote
         goes to U's bent leg, the mean is a stem with the ghost of a bend, and the renderer
         draws the ghost.  A letter with a clear lender is unaffected.
-        a [Q, m] votes, v [m, np], lender [m] which letter each place is in."""
+        a [Q, m] votes, v [m, nv], lender [m] which letter each place is in."""
         votes, says = [], []
         for l in range(n_lenders):
             mine = a * (lender == l)
