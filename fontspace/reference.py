@@ -84,7 +84,7 @@ class RefMatcher(nn.Module):
     def _embed(self, x):
         return F.normalize(self.kq(x.flatten(2).transpose(1, 2)), dim=-1)
 
-    def _match(self, q, k, v, ok, turned, near_q, near_k, pairs):
+    def _match(self, q, k, v, ok, lender, n_lenders, turned, near_q, near_k, pairs):
         """One font: q [Q, key] places to draw, k, v [m, .] places shown, of which ok are real and
         turned are turned; near_q, near_k their surroundings at each reach.
         -> what is brought over [Q, nv], and how much each pair counted."""
@@ -96,7 +96,34 @@ class RefMatcher(nn.Module):
         blank = (q @ F.normalize(self.none, dim=0))[:, None] * self.sharp.exp() + self.like.sum() * self.enough
         a = torch.cat([a, blank], 1).softmax(-1)[:, :-1]
         found = None if pairs is None else a[pairs[0], pairs[1].clamp(min=0)] * (pairs[1] >= 0)
-        return a @ v, found
+        got = a @ v
+        if not self.training and pairs is None:
+            np = 4 * self.PATCH ** 2
+            got = torch.cat([got[:, :-np], self._majority(a, v[:, -np:], lender, n_lenders)], 1)
+        return got, found
+
+    def _majority(self, a, v, lender, n_lenders):
+        """The patches that most of the vote agrees on: the weighted median over the letters
+        shown, rather than the mean.  Where T says a stem is straight and a fifth of the vote
+        goes to U's bent leg, the mean is a stem with the ghost of a bend, and the renderer
+        draws the ghost.  A letter with a clear lender is unaffected.
+        a [Q, m] votes, v [m, np], lender [m] which letter each place is in."""
+        votes, says = [], []
+        for l in range(n_lenders):
+            mine = a * (lender == l)
+            w = mine.sum(1, keepdim=True)
+            votes.append(w)
+            says.append(mine @ v / w.clamp(min=1e-6))
+        votes.append((1 - sum(votes)).clamp(min=0))         # "none" says nothing changes
+        says.append(torch.zeros_like(says[0]))
+        votes, says = torch.cat(votes, 1), torch.stack(says, 1)
+        out = []
+        for w, x in zip(votes.split(256), says.split(256)):
+            x, order = x.sort(1)
+            upto = w[:, :, None].expand_as(x).gather(1, order).cumsum(1)
+            at = (upto < 0.5 * upto[:, -1:]).sum(1, keepdim=True).clamp(max=n_lenders)
+            out.append(x.gather(1, at)[:, 0])
+        return torch.cat(out)
 
     def forward(self, target, before, after, shown, pairs=None):
         """target [B, T, r, r]: the decoder's drawings of the letters to draw, ink in 0..1.
@@ -147,7 +174,7 @@ class RefMatcher(nn.Module):
                           for reach in self.REACH]
                 near_k = [surroundings(before.view(B, 2 * K, 1, r, r)[b], reach).flatten(0, 1)[i]
                           for reach in self.REACH]
-            g, p = again(self._match, q[b], k[b, i], v[b, i], val[b] > 0.5, i >= K * n, near_q, near_k, by_font[b])
+            g, p = again(self._match, q[b], k[b, i], v[b, i], val[b] > 0.5, i // n, 2 * K, i >= K * n, near_q, near_k, by_font[b])
             got.append(g)
             found.append(p)
         got = torch.cat(got).view(B * T, -1, nv).transpose(1, 2)
