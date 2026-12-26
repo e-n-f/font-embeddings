@@ -77,7 +77,7 @@ class Run:
         self.specimen = None      # (glyphs, mask) the font comes from, for a renderer with references
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
-    def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0, start=None):
+    def use_diffusion(self, path=None, steps=25, guidance=2.0, seed=0, start=None, draws=None):
         from .diffusion import GlyphUNet, load_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
@@ -86,7 +86,7 @@ class Run:
         st = torch.load(ck, map_location=self.dev)
         net = GlyphUNet(**st["cfg"]).to(self.dev).eval()
         load_state(net, st["ema"])
-        self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed, start=start)
+        self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed, start=start, draws=draws)
 
     def choose_forms(self, z):
         """Which form of each variable character to draw for z:
@@ -671,7 +671,7 @@ class Run:
 
     @torch.no_grad()
     def _decode_diffusion(self, zt, gids, cell, sharpen):
-        from .diffusion import sample, vae_coarse
+        from .diffusion import most_typical, sample, vae_coarse
         net, d = self.diff["net"], self.diff
         res = net.cfg["res"]
         z = zt.expand(len(gids), -1)
@@ -689,8 +689,10 @@ class Run:
         begin = hint[:, -1:] if hint is not None and not fitted else None
         start = self.diffusion_start()
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
-        x = sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
-                   start=start, hint=hint, begin=begin)[:, None]
+        draws = d["draws"] or (1 if hint is None else 5)
+        x = most_typical(torch.stack([
+            sample(net, z, gids, coarse, steps=d["steps"], guidance=d["guidance"],
+                   start=start, hint=hint, begin=begin) for _ in range(draws)]))[:, None]
         if cell != res:
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
         if sharpen != 1.0:   # steepen the edge profile around 50% ink
@@ -1281,6 +1283,9 @@ def main(argv=None):
                        help="diffusion: start from the decoder's glyph noised to T (0-1) rather than "
                             "from pure noise (1), keeping more of what it drew; default 0.4 with a finetuned "
                             "font or --decoder, else 1")
+        s.add_argument("--draws", type=int, default=None, metavar="N",
+                       help="diffusion: draw each glyph N times and keep the drawing most like the "
+                            "others (default 5 for a renderer shown the specimen's letters, else 1)")
         s.add_argument("--seed", type=int, default=0)
         s.add_argument("--decoder", metavar="FONT.pt",
                        help="draw with a fine-tuned font's decoder (e.g. for edits of that font)")
@@ -1362,7 +1367,7 @@ def main(argv=None):
         run.apply_decoder(torch.load(a.decoder, map_location="cpu")["decoder"])
         run._ft_applied = a.decoder
     if getattr(a, "diffusion", None) is not None:
-        run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed, a.diffusion_from)
+        run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed, a.diffusion_from, a.draws)
         run.own_z = a.diffusion_own_z
     globals()["cmd_" + a.cmd](a, run)
 

@@ -605,10 +605,13 @@ and at 0.5 the renderer breaks the blur into square steps. `encode` and `finetun
 specimen's letters in their output for this; make older files again. Library fonts, mixes and
 edits have no letters to show, and are drawn from z alone.
 
-**So far:** after 6,000 steps from a renderer trained for 26,000, the 20 letters of
-`specimens/hit-parade.png` give `h`, `m` and `n` their curl, on the last leg only, and most
-characters are clean. Some lone stems (`I`, `l`, `1`, `(`) pick up pieces of curve they should
-not have; those come from the matcher.
+Each character is drawn five times, and the drawing most like the others is kept: a break or
+a stray mark is seldom in the same place twice. `--draws 1` is five times as fast.
+
+**So far:** after 12,000 steps from a renderer trained for 26,000, the 20 letters of
+`specimens/hit-parade.png` give `h`, `m` and `n` their curl, and most characters are clean.
+`H`, `L`, `K` and `W` still have small breaks. Habits of structure carry over only in part:
+Malenia's low `E` bar lowers the bar of `F`, but not of `H`.
 
 ## Limitations and next steps
 
