@@ -22,7 +22,7 @@ python -m fontspace finetune specimens/hit-parade.png -o hit-parade.pt
 | letter-spirit-square-curl.png | Square Curl, a Letter Spirit gridfont of square spirals, horizontal and vertical strokes only: a-z (lowercase only; scaled so the ascenders reach cap height) |
 | viking-logo.png | the Viking appliance logo, a heavy flared serif with a backwards V (its thick stroke on the right): G I K N V (letters joined by their serifs split at the narrowest point; the second I, since the V covers part of the first; the V kept at its size in the logo, about 1.35 times the cap height and reaching below the baseline) |
 | hendersons-sign-painter-roman.png | roman capitals from Henderson's sign painter book |
-| highway-61-revisited.png | rendered from the Highway 61 Revisited font |
+| fhwa-series-a.png | FHWA Series A highway lettering: capitals and digits only, as the lower case is unattested |
 | hit-parade.png | Hit Parade capitals and lowercase |
 | la-signs.png | Los Angeles sign lettering, from screenshots |
 | nancy-comic-lettering.png | the balloon lettering of a 1961 Nancy comic strip, whose D alone has serifs: - A C D E G H I J K L M N O P R S T U V W Y (the bold FLY left out; rows scaled to one cap height) |
