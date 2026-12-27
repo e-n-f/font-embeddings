@@ -99,7 +99,8 @@ class Run:
         self.specimen = None      # (glyphs, mask) the font comes from, for a renderer with references
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
-    def use_diffusion(self, path=None, steps=None, guidance=2.0, seed=0, start=None, draws=None, as_drawn=False):
+    def use_diffusion(self, path=None, steps=None, guidance=2.0, seed=0, start=None, draws=None, as_drawn=False,
+                      only=None):
         from .diffusion import GlyphUNet, load_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
@@ -109,7 +110,7 @@ class Run:
         net = GlyphUNet(**st["cfg"]).to(self.dev).eval()
         load_state(net, st["ema"])
         self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed, start=start, draws=draws,
-                         as_drawn=as_drawn)
+                         as_drawn=as_drawn, only=only)
 
     def choose_forms(self, z):
         """Which form of each variable character to draw for z:
@@ -705,11 +706,15 @@ class Run:
         # finetuned decoder's glyphs
         if self.style_z is not None and not getattr(self, "own_z", False):
             z = torch.from_numpy(np.asarray(self.style_z, np.float32)).to(self.dev).expand(len(gids), -1)
-        hint = self.specimen_hint(gids, res)
+        hint = self.specimen_hint(gids if d["only"] is None else gids[d["only"]], res)
         fitted = getattr(self, "_ft_applied", None) not in (None, "(blend)")
         # the matcher's first guess (its hint's last channel) already has the specimen's
         # details where the shared decoder's glyph does not; a finetuned decoder has its own
         begin = hint[:, -1:] if hint is not None and not fitted else None
+        soft = (coarse + 1) / 2
+        only = d["only"]
+        if only is not None:        # --only: the hints were worked out for these alone
+            z, gids, coarse = z[only], gids[only], coarse[only]
         start = self.diffusion_start()
         torch.manual_seed(d["seed"])   # same seed -> same noise, so edits/interpolations stay comparable
         draws = d["draws"] or (1 if hint is None else 5)
@@ -722,7 +727,6 @@ class Run:
             for i in range(draws)])
         best = most_typical(x)
         x = x.flatten(0, 1)[:, None]
-        soft = (coarse + 1) / 2
         if cell != res:
             soft = F.interpolate(soft, size=(cell, cell), mode="bicubic", align_corners=False)
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
@@ -737,10 +741,16 @@ class Run:
             real = F.interpolate(torch.from_numpy(real).float()[:, None], size=(cell, cell), mode="bicubic",
                                  align_corners=False)[:, 0].clamp(0, 1).numpy()
             plumb = Plumb(soft[:, 0].cpu().numpy(), real, shown)
-            x = np.stack([plumb.straighten(i % len(gids), g) for i, g in enumerate(x)]).astype(np.float32)
+            x = np.stack([plumb.straighten(i % len(gids) if only is None else only[i % len(gids)], g)
+                          for i, g in enumerate(x)]).astype(np.float32)
         # every drawing [N, glyphs, cell, cell], and which of each glyph's was kept
         self.drawings = x.reshape(draws, len(gids), cell, cell), best.cpu().numpy()
-        return self.drawings[0][self.drawings[1], np.arange(len(gids))]
+        kept = self.drawings[0][self.drawings[1], np.arange(len(gids))]
+        if only is None:
+            return kept
+        glyphs = np.zeros((N_GLYPHS, cell, cell), np.float32)
+        glyphs[only] = kept
+        return glyphs
 
     def specimen_hint(self, gids, res):
         """What the specimen's own letters say about the glyphs to draw (reference.py), or
@@ -1123,12 +1133,14 @@ def cmd_decode(a, run):
         if run.specimen is None:
             print("note: no specimen saved with this font (library fonts, mixes, edits, and files from "
                   "before references have none), so it is drawn from its z alone", file=sys.stderr)
+    if a.only and not run.diff:
+        sys.exit("--only is for --diffusion")
     if a.save_draws and not run.diff:
         sys.exit("--save-draws is for --diffusion: the decoder alone draws each glyph only one way")
     glyphs = run.decode(z, a.cell, a.sharpen, forms=pick)
     if a.save_draws:
         name = os.path.splitext(a.out)[0] + "-draws.png"
-        drawings_sheet(*run.drawings).save(name)
+        drawings_sheet(*run.drawings, run.diff["only"]).save(name)
         print(f"wrote {name}", file=sys.stderr)
     if a.waist:
         glyphs = bend_waist(a, glyphs)
@@ -1139,18 +1151,38 @@ def cmd_decode(a, run):
     print(f"wrote {a.out}", file=sys.stderr)
 
 
-def drawings_sheet(draws, best, rows=16, gap=6):
+def only_these(a):
+    """--only: the places of its characters in CHARSET, in order, or None for all of them.
+    'missing' is those the specimen does not show."""
+    if not getattr(a, "only", None):
+        return None
+    if a.only == "missing":
+        specimen = specimen_of(a.embedding)
+        if specimen is None:
+            sys.exit("--only missing: no specimen saved with this font; list the characters instead")
+        chosen = np.flatnonzero(~np.asarray(specimen[1], bool)).tolist()
+        if not chosen:
+            sys.exit("--only missing: the specimen shows every character")
+        return chosen
+    unknown = [c for c in a.only if c not in CHAR_INDEX]
+    if unknown:
+        sys.exit(f"--only: not characters of the font: {' '.join(map(repr, unknown))}")
+    return sorted({CHAR_INDEX[c] for c in a.only})
+
+
+def drawings_sheet(draws, best, chars=None, rows=16, gap=6):
     """Every drawing of every character, to choose among: a row for each character with its
     drawings side by side, in columns of `rows` characters.  The cells are the size of the ones
     in the decoded picture, so one can be pasted there; the one it has is framed in black."""
     n, count, cell = draws.shape[:3]
+    chars = range(count) if chars is None else chars
     label, step = cell // 2, cell + gap
     width = label + n * step + gap
-    out = Image.new("L", (-(-count // rows) * width, rows * step + gap), 200)
+    out = Image.new("L", (-(-count // rows) * width, min(rows, count) * step + gap), 200)
     pen, font = ImageDraw.Draw(out), ImageFont.load_default(cell // 3)
     for i in range(count):
         x, y = i // rows * width + label, i % rows * step + gap
-        pen.text((x - label // 2, y + cell // 2), CHARSET[i], fill=0, font=font, anchor="mm")
+        pen.text((x - label // 2, y + cell // 2), CHARSET[chars[i]], fill=0, font=font, anchor="mm")
         for k in range(n):
             if k == best[i]:
                 pen.rectangle((x + k * step - gap, y - gap, x + k * step + cell + gap - 1, y + cell + gap - 1), fill=0)
@@ -1328,6 +1360,9 @@ def main(argv=None):
         if name == "decode":
             s.add_argument("embedding")
             s.add_argument("--text", action="append", help="also set a line of text (repeatable)")
+            s.add_argument("--only", metavar="CHARS",
+                           help="diffusion: draw only these characters and leave the others blank, which is "
+                                "much quicker; 'missing' for the ones the specimen does not show")
             s.add_argument("--save-draws", action="store_true",
                            help="diffusion: also save every drawing of every character, as OUT-draws.png, "
                                 "to choose among (see --draws)")
@@ -1447,7 +1482,7 @@ def main(argv=None):
         run._ft_applied = a.decoder
     if getattr(a, "diffusion", None) is not None:
         run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed, a.diffusion_from, a.draws,
-                          a.as_drawn)
+                          a.as_drawn, only_these(a))
         run.own_z = a.diffusion_own_z
     globals()["cmd_" + a.cmd](a, run)
 

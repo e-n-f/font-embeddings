@@ -609,7 +609,9 @@ Each character is drawn five times, and the drawing most like the others is kept
 a stray mark is seldom in the same place twice. `--draws 1` is five times as fast.
 To choose for yourself, add `--save-draws`: beside `out.png` it writes `out-draws.png`, with every
 drawing of each character in a row and the one that was kept framed in black. Its cells are the
-same size as the ones in `out.png`, for pasting there.
+same size as the ones in `out.png`, for pasting there. `--only missing` draws just the characters
+the specimen lacks, and `--only '{|}~'` just those, leaving the rest blank: quicker for a font that
+only wants a few.
 
 It is drawn in a single step by default, then made crisp. The first step is an average of what
 the renderer might draw, soft where it is unsure; later steps commit to something definite, and

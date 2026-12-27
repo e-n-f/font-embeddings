@@ -93,6 +93,10 @@ class RefMatcher(nn.Module):
         turned are turned; near_q, near_k their surroundings at each reach.
         -> what is brought over [Q, nv], and how much each pair counted (when drawing, how sure
         the vote is instead)."""
+        if not self.training and pairs is None and len(q) > 1024:       # or a whole font shown takes gigabytes
+            parts = [self._match(q[i:i + 1024], k, v, ok, lender, n_lenders, turned,
+                                 [n[i:i + 1024] for n in near_q], near_k, pairs) for i in range(0, len(q), 1024)]
+            return tuple(torch.cat(x) for x in zip(*parts))
         a = q @ k.T * self.sharp.exp()
         for w, dq, dk in zip(self.like, near_q, near_k):
             a = a + w * (dq @ dk.T)
@@ -112,22 +116,31 @@ class RefMatcher(nn.Module):
         draws the ghost.  A letter with a clear lender is unaffected.
         a [Q, m] votes, v [m, nv], lender [m] which letter each place is in.
         -> [Q, nv], and the largest share of the vote any letter has [Q]."""
-        votes, says = [], []
-        for l in range(n_lenders):
-            mine = a * (lender == l)
-            w = mine.sum(1, keepdim=True)
-            votes.append(w)
-            says.append(mine @ v / w.clamp(min=1e-6))
-        votes.append((1 - sum(votes)).clamp(min=0))         # "none" says nothing changes
-        says.append(torch.zeros_like(says[0]))
-        votes, says = torch.cat(votes, 1), torch.stack(says, 1)
-        out = []
-        for w, x in zip(votes.split(256), says.split(256)):
-            x, order = x.sort(1)
+        # which places each letter has [lenders, most], padded with one that has no votes and
+        # rounded up so shapes repeat.  With a whole font shown, going over every place once
+        # for each letter takes minutes and gigabytes
+        m, lender = len(v), lender.cpu()        # whole numbers, which Mac GPUs do not all sort
+        count = torch.bincount(lender, minlength=n_lenders)
+        most = -(-int(count.max()) // 128) * 128
+        order = lender.argsort(stable=True)
+        nth = torch.arange(m) - (count.cumsum(0) - count)[lender[order]]
+        places = torch.full((n_lenders * most,), m)
+        places[lender[order] * most + nth] = order
+        places = places.to(v.device)
+        theirs = torch.cat([v, v.new_zeros(1, v.shape[1])])[places].view(n_lenders, most, -1)
+        out, share = [], []
+        for part in a.split(256):
+            mine = F.pad(part, (0, 1))[:, places].view(-1, n_lenders, most).transpose(0, 1)       # [lenders, q, most]
+            w = mine.sum(2)
+            x = (mine @ theirs / w.clamp(min=1e-6)[:, :, None]).transpose(0, 1)                    # [q, lenders, nv]
+            w = w.T
+            share.append(w.amax(1))
+            w = torch.cat([w, (1 - w.sum(1, keepdim=True)).clamp(min=0)], 1)        # "none" says nothing changes
+            x, order = F.pad(x, (0, 0, 0, 1)).sort(1)
             upto = w[:, :, None].expand_as(x).gather(1, order).cumsum(1)
             at = (upto < 0.5 * upto[:, -1:]).sum(1, keepdim=True).clamp(max=n_lenders)
             out.append(x.gather(1, at)[:, 0])
-        return torch.cat(out), votes[:, :-1].amax(1)
+        return torch.cat(out), torch.cat(share)
 
     def forward(self, target, before, after, shown, pairs=None):
         """target [B, T, r, r]: the decoder's drawings of the letters to draw, ink in 0..1.
