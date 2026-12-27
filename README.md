@@ -620,8 +620,9 @@ places in that are the ones to check. A specimen's letters are best on their usu
 `B` that hangs below the line gives the letters like it the same drop.
 
 A letter that takes its parts from several others can have its stem pulled two ways: a narrow `P`
-moves the stem of `b` beside the bowl and not above it. Such stems are put back in line
-(`plumb.py`), row by row, so the bowl keeps its shape. The decoder's own drawing gives the slant,
+moves the stem of `b` beside the bowl and not above it, or a capital `M` lends its diagonals to
+the legs of an `m`. Such stems are put back in line (`plumb.py`), each by itself and row by row,
+so the bowl keeps its shape. The decoder's own drawing gives the slant,
 large bends are taken to be borrowed on purpose, and stems are left as uneven as the specimen's
 own. `--as-drawn` turns this off.
 

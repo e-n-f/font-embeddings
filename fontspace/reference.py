@@ -61,6 +61,7 @@ class RefMatcher(nn.Module):
     NEAR = 6            # pixels around the ink of a shown letter that are offered as places to match
     STRICT = 8.0        # how fast a change fades with strokes nearby that only its own letter has
     FAR, RIM = 4, 3     # how far such a stroke is followed, and the margin around it, in pixels
+    ALONE = 0.08        # ink that only the letter to draw has, at which a change starts to fade
     CLASH = 0.14        # disagreement between overlapping pieces at which they start to fade
     PATCH = 8           # size of the pieces brought over, laid every 4 pixels so they overlap
 
@@ -220,6 +221,10 @@ class RefMatcher(nn.Module):
             apart = (F.fold(ds ** 2, **fold) / cover - (F.fold(ds, **fold) / cover) ** 2).clamp(min=0).sqrt()
             apart = F.avg_pool2d(apart, 7, 1, 3)
             fits = fits * (1 - (apart - self.CLASH) / self.CLASH).clamp(0, 1)
+            # Nor is a change of use where the letter has a stroke that the one it comes from
+            # lacks both before and after: M's middle ends in a point where m has a leg
+            alone = F.avg_pool2d((t - torch.maximum(was, now)).clamp(min=0), 5, 1, 2)
+            fits = fits * (1 - (alone - self.ALONE) / self.ALONE).clamp(0, 1)
             # A stroke in empty space looks at home in the empty space by any letter: the bowl of
             # a B that hangs below the line turns up under every other letter, and turned, over
             # it.  So what is added must join on to the letter, as the tail of a 5 does on an S

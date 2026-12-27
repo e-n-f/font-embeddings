@@ -3,14 +3,18 @@
 A letter the specimen lacks takes its parts from several that it shows.  Where a narrow P moves
 the stem of a b beside the bowl, but nothing moves the ascender, the stem comes out tilted or
 bent.  Each row of the letter is slid back to where the stem would be straight.  The decoder's
-own drawing says where the stem is and how it leans, so italics stay italic.  Rows that are
-already in line, usually the bowl's, are not moved, and neither is a letter whose stem goes far
-out of line, which is a bend borrowed on purpose (the leg of Hit Parade's U)."""
+own drawing says where the stems are and how they lean, so italics stay italic.  Each leg of
+an m is followed by itself, and what is between two stems moves with both.  Rows that are
+already in line, usually the bowl's, are not moved, and neither is a stem that bends far out of
+line, which is borrowed on purpose (the leg of Hit Parade's U).  One that only tilts is not: a
+capital M can lend its diagonals to the legs of an m."""
 import numpy as np
 
 FAR = 0.05       # a stem further out of line than this, of the cell, is meant to be bent
+TILT = 0.12      # unless it is straight, and no further out than this
+BENT = 0.012     # how far from a straight line such a stem may be
 LEAST = 0.008    # less than this is not worth moving
-STRAIGHT = 0.008 # how straight a stem is in the decoder's drawing
+STRAIGHT = 0.012 # how straight a stem is in the decoder's drawing
 TALL = 0.45      # how much of the letter's height a stem must run
 LEANS = np.arange(-0.3, 0.301, 0.02)
 
@@ -21,36 +25,38 @@ def slide(g, by):
     return np.stack([np.interp(x - b, x, row, left=0, right=0) for row, b in zip(g, by)])
 
 
-def find_stem(plain):
-    """The stem of a letter as the decoder drew it: (lean, left edge, right edge, rows), the
-    edges as columns once the lean is taken out, or None."""
+def find_stems(plain):
+    """The stems of a letter as the decoder drew it: [(lean, left edge, right edge, rows)], the
+    edges as columns once the lean is taken out."""
     r = len(plain)
     rows = np.flatnonzero(plain.max(1) > 0.5)
     if not len(rows):
-        return None
+        return []
     y = np.arange(r) - r / 2
     best = None
     for lean in LEANS:
         up = slide(plain, lean * y)
-        edge = np.diff(up, axis=1).sum(0)
-        score = (edge ** 2).sum()
+        score = (np.diff(up, axis=1).sum(0) ** 2).sum()
         if best is None or score > best[0]:
             best = score, lean, up
     _, lean, up = best
     ink = up > 0.5
     height = ink.sum(0)
-    c = int(height.argmax())
-    tall = height >= 0.85 * height[c]
-    a = b = c
-    while a > 0 and tall[a - 1]:
-        a -= 1
-    while b < r - 1 and tall[b + 1]:
-        b += 1
-    mid = (a + b) // 2
-    run = np.flatnonzero(ink[:, mid])
-    if len(run) < TALL * (rows[-1] - rows[0] + 1) or run[-1] - run[0] + 1 > 1.1 * len(run) or b - a > 0.25 * r:
-        return None
-    return lean, a - 0.5, b + 0.5, run
+    left, stems = height.copy(), []
+    while left.max() >= TALL * (rows[-1] - rows[0] + 1):
+        c = int(left.argmax())
+        tall = height >= 0.85 * height[c]
+        a = b = c
+        while a > 0 and tall[a - 1]:
+            a -= 1
+        while b < r - 1 and tall[b + 1]:
+            b += 1
+        run = np.flatnonzero(ink[:, (a + b) // 2])
+        if len(run) and run[-1] - run[0] + 1 <= 1.1 * len(run) and b - a <= 0.25 * r:
+            stems.append((lean, a - 0.5, b + 0.5, run))
+        margin = max(3, (b - a) // 2)
+        left[max(0, a - margin):b + margin + 1] = 0
+    return stems
 
 
 def follow(plain, drawn, stem):
@@ -59,7 +65,7 @@ def follow(plain, drawn, stem):
     r = len(plain)
     y = np.arange(r) - r / 2
     up, was = slide(drawn, lean * y), slide(plain, lean * y)
-    reach = int(round(1.6 * FAR * r))
+    reach = int(round(0.09 * r))
     found = np.full((r, 2), np.nan)
     for row in run:
         for side, (edge, step) in enumerate(((a, -1), (b, 1))):
@@ -78,7 +84,7 @@ def follow(plain, drawn, stem):
             if not 0 < x < r - 1:
                 continue
             at = x + step * (line[x] - 0.5) / max(line[x] - line[x + step], 1e-3)
-            if abs(at - edge) <= 2 * reach:
+            if abs(at - edge) <= 1.3 * reach:
                 found[row, side] = at
     # ends of a stem are rounded or have serifs: leave them out
     trim = max(2, round(0.06 * len(run)))
@@ -111,32 +117,42 @@ class Plumb:
         self.plain, self.shown = plain, set(np.flatnonzero(shown).tolist())
         self.stems, r = {}, plain.shape[-1]
         for i, g in enumerate(plain):
-            stem = find_stem(g)
-            own = None if stem is None else follow(g, g, stem)
-            # the side of an O or the arm of an x is not straight where the decoder draws it
-            if own is not None and np.abs(own).max() <= STRAIGHT * r:
-                self.stems[i] = stem, own
+            for stem in find_stems(g):
+                own = follow(g, g, stem)
+                # the side of an O or the arm of an x is not straight where the decoder draws it
+                if own is not None and np.abs(own).max() <= STRAIGHT * r:
+                    self.stems.setdefault(i, []).append((stem, own))
         if self.stems:      # nor are the strokes of an A or a V stems: they lean unlike the rest
-            lean = np.median([s[0][0] for s in self.stems.values()])
-            self.stems = {i: s for i, s in self.stems.items() if abs(s[0][0] - lean) < 0.05}
+            lean = np.median([s[0][0][0] for s in self.stems.values()])
+            self.stems = {i: s for i, s in self.stems.items() if abs(s[0][0][0] - lean) < 0.05}
         # a hand-lettered font's stems are not to be made straighter than its own
-        out = [d for d in (self.drift(i, real[i]) for i in self.shown) if d is not None]
-        self.allow = float(np.median([np.abs(d).max() for d in out])) if out else 0.0
+        out = [np.abs(d).max() for i in self.shown for _, d in self.drift(i, real[i])]
+        self.allow = float(np.median(out)) if out else 0.0
 
     def drift(self, i, drawn):
-        if i not in self.stems:
-            return None
-        stem, own = self.stems[i]
-        d = follow(self.plain[i], drawn, stem)
-        return None if d is None else d - own
+        """[(stem, how far right of straight each row of it is [r])]"""
+        got = [(stem, own, follow(self.plain[i], drawn, stem)) for stem, own in self.stems.get(i, [])]
+        return [(stem, d - own) for stem, own, d in got if d is not None]
 
     def straighten(self, i, drawn):
-        """A drawing [r, r] of character i with its stem put in line.  Characters the
+        """A drawing [r, r] of character i with its stems put in line.  Characters the
         specimen shows are left as they are."""
-        d = None if i in self.shown else self.drift(i, drawn)
-        if d is None:
+        r = len(drawn)
+        y = np.arange(r)
+        at, by, moved = [], [], False
+        for (lean, a, b, run), d in ([] if i in self.shown else self.drift(i, drawn)):
+            most = np.abs(d).max()
+            if most > FAR * r:
+                line = np.polyval(np.polyfit(run, d[run], 1), run)
+                if most > TILT * r or np.abs(d[run] - line).max() > BENT * r:
+                    most = 0            # bent on purpose
+            keep = most <= max(self.allow, LEAST * r)
+            moved |= not keep
+            at.append((a + b) / 2 + lean * (y - r / 2))
+            by.append(np.zeros(r) if keep else -d * (1 - self.allow / most))
+        if not moved:
             return drawn
-        most, r = np.abs(d).max(), len(drawn)
-        if most > FAR * r or most <= max(self.allow, LEAST * r):
-            return drawn
-        return slide(drawn, -d * (1 - self.allow / most))
+        order = np.argsort([x.mean() for x in at])
+        at, by = np.array(at)[order], np.array(by)[order]
+        x = np.arange(r)
+        return np.stack([np.interp(x - np.interp(x, at[:, k], by[:, k]), x, drawn[k], left=0, right=0) for k in y])
