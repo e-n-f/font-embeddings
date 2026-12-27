@@ -619,6 +619,12 @@ one step was closer to the real letters than six (overlap 0.71 against 0.68).
 places in that are the ones to check. A specimen's letters are best on their usual baseline: a
 `B` that hangs below the line gives the letters like it the same drop.
 
+A letter that takes its parts from several others can have its stem pulled two ways: a narrow `P`
+moves the stem of `b` beside the bowl and not above it. Such stems are put back in line
+(`plumb.py`), row by row, so the bowl keeps its shape. The decoder's own drawing gives the slant,
+large bends are taken to be borrowed on purpose, and stems are left as uneven as the specimen's
+own. `--as-drawn` turns this off.
+
 **So far:** after 12,000 steps from a renderer trained for 26,000, the 20 letters of
 `specimens/hit-parade.png` give `h`, `m` and `n` their curl, and the characters are whole;
 `J`, `W` and `@` are the least sure. Habits of structure carry over only in part:

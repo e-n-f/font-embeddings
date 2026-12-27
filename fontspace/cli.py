@@ -39,6 +39,7 @@ from .forms import VARIANT_CHARS, VARIANT_OF_CHAR, char_slots, describe, parse_f
 from .knobs import KNOBS
 from .layout import CHARSET, CHAR_INDEX, N_GLYPHS, SPECIMEN_CELL, compose_specimen, slice_specimen
 from .model import FontVAE
+from .plumb import Plumb
 
 
 # ----------------------------------------------------------------------------- model
@@ -98,7 +99,7 @@ class Run:
         self.specimen = None      # (glyphs, mask) the font comes from, for a renderer with references
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
-    def use_diffusion(self, path=None, steps=None, guidance=2.0, seed=0, start=None, draws=None):
+    def use_diffusion(self, path=None, steps=None, guidance=2.0, seed=0, start=None, draws=None, as_drawn=False):
         from .diffusion import GlyphUNet, load_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
@@ -107,7 +108,8 @@ class Run:
         st = torch.load(ck, map_location=self.dev)
         net = GlyphUNet(**st["cfg"]).to(self.dev).eval()
         load_state(net, st["ema"])
-        self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed, start=start, draws=draws)
+        self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed, start=start, draws=draws,
+                         as_drawn=as_drawn)
 
     def choose_forms(self, z):
         """Which form of each variable character to draw for z:
@@ -720,15 +722,24 @@ class Run:
             for i in range(draws)])
         best = most_typical(x)
         x = x.flatten(0, 1)[:, None]
+        soft = (coarse + 1) / 2
         if cell != res:
+            soft = F.interpolate(soft, size=(cell, cell), mode="bicubic", align_corners=False)
             x = F.interpolate(x, size=(cell, cell), mode="bicubic", align_corners=False).clamp(0, 1)
         if sharpen is None and hint is not None and steps == 1:
             x = firm(x[:, 0])[:, None]
             best = most_typical(x.view(draws, len(gids), cell, cell))
         elif sharpen not in (None, 1.0):   # steepen the edge profile around 50% ink
             x = torch.sigmoid((x - 0.5) * 8 * sharpen)
+        x = x[:, 0].cpu().numpy()
+        if hint is not None and not d["as_drawn"]:
+            real, shown = self.specimen
+            real = F.interpolate(torch.from_numpy(real).float()[:, None], size=(cell, cell), mode="bicubic",
+                                 align_corners=False)[:, 0].clamp(0, 1).numpy()
+            plumb = Plumb(soft[:, 0].cpu().numpy(), real, shown)
+            x = np.stack([plumb.straighten(i % len(gids), g) for i, g in enumerate(x)]).astype(np.float32)
         # every drawing [N, glyphs, cell, cell], and which of each glyph's was kept
-        self.drawings = x[:, 0].view(draws, len(gids), cell, cell).cpu().numpy(), best.cpu().numpy()
+        self.drawings = x.reshape(draws, len(gids), cell, cell), best.cpu().numpy()
         return self.drawings[0][self.drawings[1], np.arange(len(gids))]
 
     def specimen_hint(self, gids, res):
@@ -1348,6 +1359,9 @@ def main(argv=None):
                        help="diffusion: start from the decoder's glyph noised to T (0-1) rather than "
                             "from pure noise (1), keeping more of what it drew; default 0.4 with a finetuned "
                             "font or --decoder, else 1")
+        s.add_argument("--as-drawn", action="store_true",
+                       help="diffusion: do not straighten stems that parts of different letters have pulled "
+                            "out of line (plumb.py)")
         s.add_argument("--draws", type=int, default=None, metavar="N",
                        help="diffusion: draw each glyph N times and keep the drawing most like the "
                             "others (default 5 for a renderer shown the specimen's letters, else 1)")
@@ -1432,7 +1446,8 @@ def main(argv=None):
         run.apply_decoder(torch.load(a.decoder, map_location="cpu")["decoder"])
         run._ft_applied = a.decoder
     if getattr(a, "diffusion", None) is not None:
-        run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed, a.diffusion_from, a.draws)
+        run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed, a.diffusion_from, a.draws,
+                          a.as_drawn)
         run.own_z = a.diffusion_own_z
     globals()["cmd_" + a.cmd](a, run)
 
