@@ -613,6 +613,12 @@ same size as the ones in `out.png`, for pasting there. `--only missing` draws ju
 the specimen lacks, and `--only '{|}~'` just those, leaving the rest blank: quicker for a font that
 only wants a few.
 
+If the specimen's letters are not all to one scale (uneven hand lettering, or figures much
+smaller than the capitals), the drawings come out smeared. `encode --even` first resizes the odd
+ones to suit the rest, keeping their strokes as thick as they were, and prints what it resized.
+The font is then drawn to that one scale. Leave it off for an ordinary font, which it makes
+slightly worse, and for a logo of a few letters whose sizes are part of the design.
+
 It is drawn in a single step by default, then made crisp. The first step is an average of what
 the renderer might draw, soft where it is unsure; later steps commit to something definite, and
 where parts of a letter commit to different things it breaks. On 16 held-out fonts

@@ -96,6 +96,7 @@ class Run:
         from .knobs import load as load_knobs
         self.knobs = load_knobs(path)
         self.diff = None
+        self.evened = None        # the specimen's glyphs brought to one scale, with --even
         self.specimen = None      # (glyphs, mask) the font comes from, for a renderer with references
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
@@ -163,6 +164,20 @@ class Run:
         """hist: {step: error}.  True once the last STOP_WINDOW steps gained under STOP_TOL."""
         back = i - cls.STOP_WINDOW
         return back in hist and hist[i] > hist[back] * (1 - cls.STOP_TOL)
+
+    @torch.no_grad()
+    def even_out(self, glyphs, mask):
+        """The shown glyphs brought to one scale (even.py)."""
+        from .even import even_out
+
+        def plain(z, ids):
+            slots = torch.from_numpy(char_slots(self.choose_forms(z)[0]))[ids].to(self.dev)
+            zt = torch.from_numpy(np.asarray(z, np.float32)).to(self.dev)[None].expand(len(ids), -1)
+            return torch.sigmoid(self.model.decode(zt, slots))[:, 0].cpu().numpy()
+        out, sizes = even_out(glyphs, mask, lambda g, m: self.encode(g, m)[0], plain, self.res)
+        told = [f"{CHARSET[i]} {np.exp(k):.2f}" for i, k in sorted(sizes.items(), key=lambda x: x[1]) if abs(k) > 0.1]
+        print("evened out: " + (", ".join(told) or "nothing by more than a tenth"), file=sys.stderr)
+        return out
 
     def refine(self, z, glyphs, mask, steps=None, lr=0.02, prior_w=1.0, max_steps=2000):
         """Adjust z so the decoder reproduces the observed glyphs (encoder output as start).
@@ -809,10 +824,11 @@ def resize_glyphs(glyphs, res):
         (res, res), Image.BOX if g.shape[-1] > res else Image.BICUBIC), np.float32) / 255 for g in glyphs])
 
 
-def shown_info(path, mask):
+def shown_info(path, mask, evened=None):
     """What encode and finetune save of a specimen, so that decode can show the letters
-    themselves to a renderer with references: the characters used, and their glyphs."""
-    glyphs, _ = slice_specimen(Image.open(path), SPECIMEN_CELL)
+    themselves to a renderer with references: the characters used, and their glyphs
+    (evened: as brought to one scale)."""
+    glyphs = slice_specimen(Image.open(path), SPECIMEN_CELL)[0] if evened is None else evened
     chars = np.flatnonzero(mask)
     return chars, (glyphs[chars] * 255).round().astype(np.uint8)
 
@@ -833,8 +849,9 @@ def specimen_of(spec):
     return glyphs, mask
 
 
-def load_embedding(run, spec, chars=None, refine=0, adjust=None):
-    """Accepts .npz embedding, lib:NAME, or a canonical specimen image."""
+def load_embedding(run, spec, chars=None, refine=0, adjust=None, even=False):
+    """Accepts .npz embedding, lib:NAME, or a canonical specimen image.
+    even: bring the image's letters to one scale first, and keep them in run.evened."""
     if spec.startswith("lib:"):
         return run.lookup(spec[4:])
     if spec.endswith(".npz"):
@@ -870,6 +887,9 @@ def load_embedding(run, spec, chars=None, refine=0, adjust=None):
         mask &= keep
     if not mask.any():
         sys.exit(f"{spec}: no usable glyphs")
+    if even:
+        run.evened = run.even_out(slice_specimen(Image.open(spec), SPECIMEN_CELL)[0], mask)
+        glyphs = resize_glyphs(run.evened, run.res)
     z = run.encode(glyphs, mask)[0]
     if adjust is not None:      # e.g. --match, before refining (which fits the shown glyphs only)
         z = adjust(z, glyphs, mask)
@@ -1048,8 +1068,11 @@ def cmd_extract(a):
 
 
 def cmd_encode(a, run):
+    if a.even and (a.specimen.startswith("lib:") or a.specimen.endswith((".npz", ".pt"))):
+        sys.exit("--even is for a specimen image")
     z = load_embedding(run, a.specimen, a.chars, a.refine,
-                       adjust=lambda z, g, m: add_attrs(run, a, match_knobs(run, a, z, g, m)))
+                       adjust=lambda z, g, m: add_attrs(run, a, match_knobs(run, a, z, g, m)),
+                       even=a.even)
     forms = np.full(len(VARIANT_CHARS), -1, np.int8)
     for k, v in run.form_override.items():
         forms[k] = v
@@ -1058,7 +1081,7 @@ def cmd_encode(a, run):
         mask = slice_specimen(Image.open(a.specimen), run.res)[1]
         if a.chars:
             mask &= np.isin(np.arange(N_GLYPHS), [CHAR_INDEX[c] for c in a.chars if c in CHAR_INDEX])
-        info["shown_chars"], info["shown_glyphs"] = shown_info(a.specimen, mask)
+        info["shown_chars"], info["shown_glyphs"] = shown_info(a.specimen, mask, run.evened)
     np.savez(a.out, z=np.asarray(z, np.float32), forms=forms, source=a.specimen,
              chars=a.chars or "all", refine="auto" if a.refine is None else str(a.refine), **info)
     print(f"wrote {a.out}", file=sys.stderr)
@@ -1346,6 +1369,9 @@ def main(argv=None):
                    "(default: training-set median, so all scans come out at the same size)")
 
     s = sub.add_parser("encode"); s.add_argument("specimen"); s.add_argument("-o", "--out", required=True)
+    s.add_argument("--even", action="store_true",
+                   help="bring letters of different sizes to one scale first, for uneven hand lettering, or "
+                        "small figures beside large capitals; the rest of the font is drawn to that scale")
     s.add_argument("--chars", help="only use these glyphs from the specimen")
     s.add_argument("--refine", type=steps_arg, default=0, metavar="N|auto",
                    help="then fit z to the observed glyphs by gradient descent (try auto)")
