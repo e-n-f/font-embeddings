@@ -619,6 +619,14 @@ ones to suit the rest, keeping their strokes as thick as they were, and prints w
 The font is then drawn to that one scale. Leave it off for an ordinary font, which it makes
 slightly worse, and for a logo of a few letters whose sizes are part of the design.
 
+`--blander` is another look at an unusual specimen. The renderer starts from the decoder's plain
+drawing and brings in what is particular to the font from the letters shown. `--blander` moves
+the plain drawing 0.4 of the way to an average font (`--blander 0.7` further), so more has to come
+from the letters: one bowl-shaped `U` bows the sides of `H` and `N` more, and *Math and Design* has
+cleaner `H`, `K` and `F`. It can also split or smear letters, and is worse on average: overlap 0.67
+against 0.71 on 16 held-out fonts. Draw the font both ways and take the better letters from each.
+The straightening described below takes out some of such a bow; `--as-drawn` keeps it.
+
 It is drawn in a single step by default, then made crisp. The first step is an average of what
 the renderer might draw, soft where it is unsure; later steps commit to something definite, and
 where parts of a letter commit to different things it breaks. On 16 held-out fonts

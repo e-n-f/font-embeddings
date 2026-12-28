@@ -101,7 +101,7 @@ class Run:
         self.style_z = None       # z the diffusion renderer takes its style from, if not the font's
 
     def use_diffusion(self, path=None, steps=None, guidance=2.0, seed=0, start=None, draws=None, as_drawn=False,
-                      only=None):
+                      only=None, blander=0.0):
         from .diffusion import GlyphUNet, load_state
         path = path or os.path.join(self.path, "diffusion")
         ck = os.path.join(path, "model.pt") if os.path.isdir(path) else path
@@ -111,7 +111,7 @@ class Run:
         net = GlyphUNet(**st["cfg"]).to(self.dev).eval()
         load_state(net, st["ema"])
         self.diff = dict(net=net, steps=steps, guidance=guidance, seed=seed, start=start, draws=draws,
-                         as_drawn=as_drawn, only=only)
+                         as_drawn=as_drawn, only=only, blander=blander)
 
     def choose_forms(self, z):
         """Which form of each variable character to draw for z:
@@ -715,6 +715,10 @@ class Run:
         res = net.cfg["res"]
         z = zt.expand(len(gids), -1)
         coarse = vae_coarse(self.model, z, gids, res)
+        soft = (coarse + 1) / 2
+        if d["blander"]:
+            z = self.toward_average(z)
+            coarse = vae_coarse(self.model, z, gids, res)
         # a finetuned font's z is fitted along with its decoder and can end far from any
         # font the renderer was trained on (twice the usual length): the renderer then
         # takes its style from the font's z before finetuning, and its layout from the
@@ -726,7 +730,6 @@ class Run:
         # the matcher's first guess (its hint's last channel) already has the specimen's
         # details where the shared decoder's glyph does not; a finetuned decoder has its own
         begin = hint[:, -1:] if hint is not None and not fitted else None
-        soft = (coarse + 1) / 2
         only = d["only"]
         if only is not None:        # --only: the hints were worked out for these alone
             z, gids, coarse = z[only], gids[only], coarse[only]
@@ -767,6 +770,15 @@ class Run:
         glyphs[only] = kept
         return glyphs
 
+    def toward_average(self, z):
+        """--blander: z moved that part of the way to the average font.  The shared decoder's
+        glyphs then have less of the font in them, both those to draw and those the specimen's
+        letters are compared with, so more of it has to come from the letters themselves."""
+        part = self.diff["blander"]
+        if not part:
+            return z
+        return z + part * (torch.from_numpy(space_centre(self)).to(z) - z)
+
     def specimen_hint(self, gids, res):
         """What the specimen's own letters say about the glyphs to draw (reference.py), or
         None if the renderer takes no references or the font has no specimen (a library
@@ -785,6 +797,7 @@ class Run:
         self.model.dec.load_state_dict(self.base_dec)
         try:
             mu, _ = self.model.encode(at(self.res), torch.from_numpy(mask)[None].to(self.dev))
+            mu = self.toward_average(mu)
             none = torch.full((1, len(VARIANT_CHARS)), -1, device=self.dev)      # forms: whichever is closest
             shown = ref_inputs(self.model, mu, at(res), ref, none, res)
             coarse = (vae_coarse(self.model, mu.expand(len(gids), -1), gids, res)[:, 0] + 1) / 2
@@ -1156,6 +1169,14 @@ def cmd_decode(a, run):
         if run.specimen is None:
             print("note: no specimen saved with this font (library fonts, mixes, edits, and files from "
                   "before references have none), so it is drawn from its z alone", file=sys.stderr)
+    if a.blander:
+        if not 0 < a.blander <= 1:
+            sys.exit("--blander: how far to go toward the average font, from 0 to 1")
+        if not run.diff or run.specimen is None:
+            sys.exit("--blander is for --diffusion with a renderer shown the specimen's letters: "
+                     "without them there is nothing to bring the font's character back")
+        if getattr(run, "_ft_applied", None) is not None:
+            sys.exit("--blander is for an encoded .npz: a finetuned decoder already draws its own font")
     if a.only and not run.diff:
         sys.exit("--only is for --diffusion")
     if a.save_draws and not run.diff:
@@ -1389,6 +1410,10 @@ def main(argv=None):
             s.add_argument("--only", metavar="CHARS",
                            help="diffusion: draw only these characters and leave the others blank, which is "
                                 "much quicker; 'missing' for the ones the specimen does not show")
+            s.add_argument("--blander", nargs="?", type=float, const=0.4, default=0.0, metavar="X",
+                           help="diffusion: start from plain drawings X of the way to the average font "
+                                "(0.4 if X is not given), so more of the style is taken from the specimen's "
+                                "own letters; usually worse, but different, and sometimes better")
             s.add_argument("--save-draws", action="store_true",
                            help="diffusion: also save every drawing of every character, as OUT-draws.png, "
                                 "to choose among (see --draws)")
@@ -1508,7 +1533,7 @@ def main(argv=None):
         run._ft_applied = a.decoder
     if getattr(a, "diffusion", None) is not None:
         run.use_diffusion(a.diffusion or None, a.diffusion_steps, a.guidance, a.seed, a.diffusion_from, a.draws,
-                          a.as_drawn, only_these(a))
+                          a.as_drawn, only_these(a), getattr(a, "blander", 0.0))
         run.own_z = a.diffusion_own_z
     globals()["cmd_" + a.cmd](a, run)
 
